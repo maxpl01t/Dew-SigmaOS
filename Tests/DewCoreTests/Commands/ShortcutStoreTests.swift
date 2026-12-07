@@ -813,7 +813,7 @@ final class ShortcutStoreTests: XCTestCase {
     XCTAssertEqual(store.popupMapping[.findInPeek], store.standardMapping[.findText], "⌘F finds in a Peek, as in a page")
     XCTAssertEqual(store.popupMapping[.zoomResetInPeek], store.standardMapping[.zoomReset], "Actual Size works in Peek")
 
-    // A Peek in front: its own keys, then the app's that leave the page or open something (report, 4 Dec 2026:
+    // A Peek in front: its own keys, then the app's that leave the page or open something (a bug:
     // ⌘T and ⌃Tab did nothing over a Peek). None that acts on the page hidden under it, and no single key.
     let peek = store.mapping(for: .peek)
     XCTAssertEqual(peek[.closePopup], store.popupMapping[.closePopup], "D still closes it")

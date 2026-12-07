@@ -18,7 +18,7 @@ public final class DewBackend {
   public let currencyRates: CurrencyRatesStore
   /// Cloud session sync (session dumps), attached by the app (it owns the session it syncs).
   public var sync: SyncService?
-  /// The open account's own settings: what Dew's server said about its SigmaOS account.
+  /// The open account's own settings.
   let accountDefaults: UserDefaults
   /// What the private repository keeps on the backend (`DewExtras`): billing's store, Dew Agent's model list.
   @ObservationIgnored public let extras = ExtrasBag()
@@ -35,8 +35,8 @@ public final class DewBackend {
   @ObservationIgnored public var toast: ((_ title: String, _ subtitle: String?, _ icon: String, _ negative: Bool) -> Void)?
   /// SigmaOS is on this Mac (its container exists; nothing in it is read). The app turns this off for automated runs,
   /// which never read the installed SigmaOS; tests set it.
-  @ObservationIgnored public var sigmaOSInstalled: () -> Bool = { SigmaOSSession.isInstalled() }
-  /// "Bring over your SigmaOS data?" may be offered (the question, Settings › Account's row, the server's account check).
+  @ObservationIgnored public var sigmaOSInstalled: () -> Bool = { SigmaOSApp.isInstalled() }
+  /// "Bring over your SigmaOS data?" may be offered (the question, Settings › Account's row).
   /// The app turns it off for dev copies and test runs (`LaunchOptions.offersSigmaOSData`); tests of the offer turn it on.
   @ObservationIgnored public var offersSigmaOSData = true
   /// How many SigmaOS logins this Mac has, as the keychain helper last counted them (`SigmaOSPasswordImporter.count`,
@@ -55,8 +55,6 @@ public final class DewBackend {
   /// the app asks for its folder once (the Authorize panel), unless Dew may read it already. False when the user closed
   /// the panel or macOS still keeps it (the app said so). Nil (tests): readable.
   @ObservationIgnored public var allowReadingSigmaOS: (() async -> Bool)?
-  /// Reads the installed SigmaOS's sign-in (macOS may ask first). Automated runs never read it; tests give one.
-  @ObservationIgnored public var readSigmaOSSession: @Sendable () -> SigmaOSSession? = { SigmaOSSession.read() }
   /// Brings SigmaOS's saved passwords over through its keychain helper (the app's `SigmaOSPasswordImportFlow`: Touch ID,
   /// the helper, then Dew's store), reporting its own result. Runs once a bring-over finished without being cancelled.
   @ObservationIgnored public var importSigmaOSPasswords: (() async -> Void)?
@@ -121,27 +119,9 @@ public final class DewBackend {
     presentSignIn?()
   }
 
-  /// "Bring over your SigmaOS profile" (Settings › Account): reads the installed SigmaOS's sign-in (macOS may ask
-  /// to let Dew read SigmaOS's data), then the server copies the SigmaOS account's name and photo when the emails
-  /// match.
-  public func importSigmaOSProfile() async {
-    // Off the main thread: reading another app's container can wait on macOS's "access data from other apps" prompt.
-    let read = readSigmaOSSession
-    guard let session = await Task.detached(priority: .userInitiated, operation: { read() }).value else {
-      toast?("SigmaOS isn't signed in", "Open SigmaOS, sign in there, then try again.", "exclamationmark.triangle.fill", true)
-      return
-    }
-    do {
-      try await account.importSigmaOSProfile(session)
-      toast?("Brought over your SigmaOS profile", nil, "person.crop.circle.badge.checkmark", false)
-    } catch {
-      toast?("Couldn't bring over your SigmaOS profile", DewAccount.message(error), "exclamationmark.triangle.fill", true)
-    }
-  }
-
   /// "Bring it over" (the offer, or Settings › Account), for SigmaOS on this Mac only: what's left of it, its data into
-  /// this profile and its profile into this account, each reporting its own result. A SigmaOS account's cloud session
-  /// comes over only in setup's import step (`tradeSigmaOSAccount`).
+  /// this profile and, in Dew's own build, the account's half (`DewCoreExtras.bringOverSigmaOSProfile`), each reporting
+  /// its own result.
   public func bringOverSigmaOS() async {
     guard sigmaOSInstalled() else { return }
     // The data step first (the local store + sign-in). Saved passwords come after it, from SigmaOS's keychain group
@@ -149,97 +129,23 @@ public final class DewBackend {
     if await bringOverSigmaOSLocal() { await importSigmaOSPasswords?() }
   }
 
-  /// The installed path's data + profile. Returns false only when the person closed the Authorize panel (backed out of
-  /// the whole bring-over), so the caller then brings no passwords either.
+  /// The installed path's data + the account's half. Returns false only when the person closed the Authorize panel
+  /// (backed out of the whole bring-over), so the caller then brings no passwords either.
   private func bringOverSigmaOSLocal() async -> Bool {
-    func wantsProfile() -> Bool { account.isSignedIn && account.profile?.importedFromSigmaOS != true }
+    func wantsProfile() -> Bool { DewExtras.core?.sigmaOSProfileWanted(self) == true }
     // Data already fully in and no profile to bring: nothing for this half, but passwords may still come over.
     guard !sigmaOSDataImported() || wantsProfile() else { return true }
-    // Both halves read SigmaOS's container (the store, the sign-in): one Authorize first, and the sign-in only after
-    // the data is in (before, it was read at once, failed while macOS kept the folder, and said SigmaOS wasn't signed
-    // in). The keychain the password helper reads needs no Authorize, but closing the panel still backs out of it all.
+    // Both halves read SigmaOS's container: one Authorize first, and the account's half only after the data is in
+    // (read at once, it fails while macOS keeps the folder). The keychain the password helper reads needs no Authorize,
+    // but closing the panel still backs out of it all.
     if let allowReadingSigmaOS, !(await allowReadingSigmaOS()) { return false }
     // The data half runs again, once, for an import that came without the logins (macOS kept their stores, and the
-    // profile failed too): until a login import has read its stores (`sigmaOSLoginsImported`), so
+    // account's half failed too): until a login import has read its stores (`sigmaOSLoginsImported`), so
     // a login removed in Dew since isn't brought back on every try. The store isn't merged twice (`SigmaOSImportService`'s
     // marker) and logins Dew has win (`ChromiumCookieRules`).
     if !sigmaOSDataImported() || (wantsProfile() && !sigmaOSLoginsImported()) { await importSigmaOSData?() }
-    if wantsProfile() { await importSigmaOSProfile() }
+    if wantsProfile() { await DewExtras.core?.bringOverSigmaOSProfile(self) }
     return true
-  }
-
-  // MARK: SigmaOS's cloud session
-
-  /// What Dew's server said this launch about this account's SigmaOS account (nil: not asked, or the cloud path is
-  /// off): whether it exists, whether its address is proven, and when it was last used. Never where, and nothing of its
-  /// session: that comes only with the trade (`tradeSigmaOSAccount`). Only setup's import step reads it, so it's kept
-  /// in memory and nowhere else.
-  public var sigmaOSAccount: SigmaOSAccountCheck? {
-    account.profile.flatMap { sigmaOSAccountChecks[$0.email.lowercased()] }
-  }
-
-  /// Answers by address, this launch (`sigmaOSAccount`).
-  private var sigmaOSAccountChecks: [String: SigmaOSAccountCheck] = [:]
-  /// Addresses asked about this launch, so a failed check isn't repeated at every check-in.
-  @ObservationIgnored private var askedSigmaOSAccount: Set<String> = []
-
-  /// Asks Dew's server whether the account's address has a SigmaOS account to bring over. The app asks only while
-  /// setup's import step can still list it (`OnboardingModel.listsSigmaOSAccount`). True when the answer has an account.
-  /// Not in a dev copy or test run (`offersSigmaOSData`), not once it came over, and once per address per launch.
-  @discardableResult
-  public func checkSigmaOSAccount() async -> Bool {
-    guard offersSigmaOSData, account.isSignedIn, let token = account.token, let profile = account.profile,
-          !profile.importedFromSigmaOS else { return false }
-    let email = profile.email.lowercased()
-    guard askedSigmaOSAccount.insert(email).inserted else { return false }
-    guard let check = try? await api.sigmaOSAccount(token: token), check.available,
-          // Another account opened meanwhile: its answer isn't this one's.
-          account.profile?.email.lowercased() == email else { return false }
-    sigmaOSAccountChecks[email] = check
-    return check.hasAccount
-  }
-
-  /// Answers an earlier version kept in the account's settings, which may name the device the SigmaOS account was last
-  /// used on: removed on every Mac, setup or not.
-  public func forgetKeptSigmaOSAccountChecks() {
-    accountDefaults.removeObject(forKey: SigmaOSOffer.oldAccountsDefaultsKey)
-  }
-
-  /// The trade (setup's "SigmaOS account"): Dew's server links the SigmaOS account with this account's address, copies
-  /// its name and photo, and hands over a short-lived link to its last cloud session, which is downloaded and read here.
-  /// Its website logins and site settings are dropped unless the server says the SigmaOS account used SigmaOS's email link (`emailProven`).
-  /// Nil session: SigmaOS kept none (the name and photo still came). Another account's data opening meanwhile throws
-  /// `CancellationError`: nothing is to be merged into that data.
-  public func tradeSigmaOSAccount() async throws -> SigmaOSTrade {
-    guard account.ownsOpenData, let token = account.token else { throw DewAPIError.notSignedIn }
-    // A name that is only the mascot's (Skip) gives way to the SigmaOS name (`importingFromSigmaOS`).
-    let result = try await account.importingFromSigmaOS(token: token, user: \.user) { [api] in try await api.importSigmaOSCloud(token: token) }
-      adopt: { [account] user in if account.ownsOpenData { account.adoptImported(user) } }
-    guard account.ownsOpenData else { throw CancellationError() }
-    guard let session = result.session else { return SigmaOSTrade(session: nil, emailProven: result.emailProven) }
-    let data = try await api.downloadSigmaOSSession(session.url)
-    var cloud = try await Task.detached(priority: .userInitiated) { try SigmaOSDumpReader.read(data, expectedTime: session.time) }.value
-    // An address SigmaOS never proved brings no logins or site settings.
-    if !result.emailProven {
-      cloud.cookies = [:]
-      cloud.snapshot.pagePreferences = []
-    }
-    guard account.ownsOpenData else { throw CancellationError() }
-    return SigmaOSTrade(session: cloud, emailProven: result.emailProven)
-  }
-
-  /// What a failed cloud import says.
-  public static func sigmaOSTradeMessage(_ error: any Error) -> String {
-    switch error {
-    case DewAPIError.http(let status, _) where status == 429:
-      return "Too many tries. Wait a few minutes, then try again."
-    case DewAPIError.http(_, let message?) where !message.isEmpty:
-      return message
-    case DewAPIError.http, DewAPIError.transport, is URLError:
-      return "SigmaOS didn't answer. Try again in a few minutes."
-    default:
-      return (error as? LocalizedError)?.errorDescription ?? DewAccount.message(error)
-    }
   }
 
   /// An image's "Set as Profile Photo", said in a toast: the photo shows only in

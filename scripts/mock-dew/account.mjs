@@ -1,15 +1,11 @@
-// Mock Dew account API: sign-in (emailed code + link, Apple, Google through the server), /v1/me, sessions, the SigmaOS import, app
+// Mock Dew account API: sign-in (emailed code + link, Apple, Google through the server), /v1/me, sessions, app
 // status, and stand-ins for Apple's and Google's pages. See index.mjs for the conventions; the real routes are
 // the server's.
 //
 // Controls (under /mock-api):
 //   POST /__mock/apple   {email, sub, name, autoSubmitMs}: what the next Apple sign-in page answers
-//   POST /__mock/sigmaos-signin {token, email, name?, pictureUrl?, id?}: a SigmaOS account the import accepts
-//   POST /__mock/sigmaos-down {down}: the SigmaOS server is (not) reachable (its export route answers nothing)
 //   POST /__mock/hold-me {ms}: PATCH /v1/me answers (and changes the account) `ms` later, as a slow network (0: at once)
 import crypto, {createHash, randomInt} from 'node:crypto';
-
-import {exportAccount} from './sigmaos.mjs';
 
 export function createAccountRoutes(ctx) {
   const {sendJSON, sendHTML, state} = ctx;
@@ -123,69 +119,10 @@ export function createAccountRoutes(ctx) {
         return ctx.send(res, 204, '');
       }
     }
-    // --- SigmaOS's cloud session, through SigmaOS's export route (sigmaos.mjs), as the server does it ---------------
-    if (m === 'GET' && path === '/v1/me/sigmaos') {
-      const user = ctx.requireUser(req, res); if (!user) return;
-      const off = {available: false, hasAccount: false, emailProven: false, lastUsed: null};
-      if (user.importedFromSigmaOS) return sendJSON(res, 200, {available: true, hasAccount: true, emailProven: false, lastUsed: null});
-      if (state.sigmaosExportOff) return sendJSON(res, 200, off);
-      if (!user.sigmaosCheck) {
-        const answer = exportAccount(ctx, user.email, false);
-        if (!answer) return ctx.sendError(res, 502, 'sigmaos_unavailable', 'Couldn\'t reach SigmaOS. Try again later.');
-        // When, never where: the device SigmaOS sends is dropped, as the real server.
-        const at = answer.lastSession?.time ?? answer.lastUsed?.at;
-        user.sigmaosCheck = answer.exists
-          ? {available: true, hasAccount: true, emailProven: answer.emailProven === true, lastUsed: at == null ? null : {at}}
-          : {available: true, hasAccount: false, emailProven: false, lastUsed: null};
-      }
-      return sendJSON(res, 200, user.sigmaosCheck);
-    }
-    if (m === 'POST' && path === '/v1/me/import/sigmaos/cloud') {
-      const user = ctx.requireUser(req, res); if (!user) return;
-      if (state.sigmaosExportOff) return ctx.sendError(res, 410, 'cloud_import_off', 'Bringing over your SigmaOS data isn\'t available yet.');
-      const answer = exportAccount(ctx, user.email, true);
-      if (!answer) return ctx.sendError(res, 502, 'sigmaos_unavailable', 'Couldn\'t reach SigmaOS. Try again later.');
-      if (!answer.exists) return ctx.sendError(res, 404, 'no_sigmaos_account', `SigmaOS has no account for ${user.email}.`);
-      user.name = user.name || answer.name || '';
-      user.pictureUrl = user.pictureUrl || answer.pictureUrl || null;
-      user.importedFromSigmaOS = true;
-      const emailProven = answer.emailProven === true;
-      // Linked only when proven, as the real server.
-      if (emailProven) {
-        user.identities[`sigmaos:${answer.id}`] = true;
-        if (!user.providers.includes('sigmaos')) user.providers.push('sigmaos');
-      }
-      const session = answer.session ? {url: answer.session.url, time: answer.session.time} : null;
-      return sendJSON(res, 200, {user: ctx.apiUser(user), session, emailProven});
-    }
-    if (m === 'POST' && path === '/v1/me/import/sigmaos') {
-      const user = ctx.requireUser(req, res); if (!user) return;
-      const account = state.sigmaosSignIns.get(body().sigmaosToken);
-      if (!account) return ctx.sendError(res, 422, 'sigmaos_refused', 'SigmaOS didn\'t recognise that sign-in. Sign in to SigmaOS, then try again.');
-      if (account.email.toLowerCase() !== user.email) {
-        return ctx.sendError(res, 409, 'email_mismatch', `That SigmaOS account is ${account.email}. Sign in to Dew with that email to bring it over.`);
-      }
-      user.name = user.name || account.name || '';
-      user.pictureUrl = user.pictureUrl || account.pictureUrl || null;
-      user.importedFromSigmaOS = true;
-      user.identities[`sigmaos:${account.id || account.email.toLowerCase()}`] = true;
-      if (!user.providers.includes('sigmaos')) user.providers.push('sigmaos');
-      return sendJSON(res, 200, {user: ctx.apiUser(user)});
-    }
-    if (m === 'POST' && path === '/__mock/sigmaos-signin') {
-      const b = body();
-      state.sigmaosSignIns.set(b.token, b);
-      return sendJSON(res, 200, {ok: true});
-    }
     if (m === 'POST' && path === '/__mock/hold-me') {
       state.holdMeMs = Number(body().ms) || 0;
       return sendJSON(res, 200, {ok: true});
     }
-    if (m === 'POST' && path === '/__mock/sigmaos-down') {
-      state.sigmaosDown = !!body().down;
-      return sendJSON(res, 200, {ok: true});
-    }
-
     // --- Google through Dew's server (its `googleStart`, `googleReturn`, `googleCodeSignIn`): the
     // start goes on to the stand-in authorize page below, which comes back to the return, which goes on to the app's
     // listener; the app then hands the code, its PKCE verifier and the nonce to the server, which exchanges the code.

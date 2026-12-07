@@ -7,8 +7,7 @@
 // `{"error": {"code", "message"}}` otherwise (401 `unauthorized` for a missing or unknown token).
 //
 // Areas (one module each, so changes don't collide): account.mjs (sign-in, /v1/me, app status), sync.mjs (live sync's records),
-// sigmaos.mjs (SigmaOS's export route's answers, for the SigmaOS cloud import),
-// reports.mjs (problems and ideas from Help, with their threads), rates.mjs (the day's currency rates), google.mjs (the Google suggestion and S2 favicon endpoints the iOS app calls natively, at /mock-api/__google/…).
+// reports.mjs (problems and ideas from Help, with their threads), rates.mjs (the day's currency rates), google.mjs (the Google suggestion and S2 favicon endpoints the Anor iOS app calls natively, at /mock-api/__google/…).
 // More areas come from the repository's Private/scripts/mock-dew when it's there (`optionalAreas`); without them, their
 // routes answer 404 like any unknown one.
 // presets.mjs builds deterministic desktop sessions for the iOS app's runs: `POST /__mock/records {email, preset:
@@ -28,7 +27,6 @@ import {existsSync} from 'node:fs';
 
 import {createAccountRoutes} from './account.mjs';
 import {createSyncRoutes} from './sync.mjs';
-import {createSigmaOSRoutes} from './sigmaos.mjs';
 import {createGoogleRoutes, newGoogleState} from './google.mjs';
 import {createReportsRoutes} from './reports.mjs';
 import {createRatesRoutes} from './rates.mjs';
@@ -37,7 +35,8 @@ import {createAppRoutes} from './app.mjs';
 /// The areas in the repository's Private/scripts/mock-dew, in the order they answer (one that only refuses some
 /// requests, then lets them through, goes before the area that answers them), each `create…Routes(ctx)`.
 const optionalAreas = [];
-for (const [file, create] of [['billing.mjs', 'createBillingRoutes'], ['dew-agent.mjs', 'createDewAgentRoutes']]) {
+for (const [file, create] of [['billing.mjs', 'createBillingRoutes'], ['dew-agent.mjs', 'createDewAgentRoutes'],
+                              ['sigmaos-account.mjs', 'createSigmaOSAccountRoutes']]) {
   const url = new URL(`../../Private/scripts/mock-dew/${file}`, import.meta.url);
   if (existsSync(url)) optionalAreas.push((await import(url.href))[create]);
 }
@@ -99,7 +98,7 @@ export function createDewMock(helpers) {
   };
 
   // The minimum build first: with `refuse` it turns other areas' routes away.
-  const areas = [createAppRoutes(ctx), createAccountRoutes(ctx), createSyncRoutes(ctx), ...optionalAreas.map((create) => create(ctx)), createSigmaOSRoutes(ctx),
+  const areas = [createAppRoutes(ctx), createAccountRoutes(ctx), createSyncRoutes(ctx), ...optionalAreas.map((create) => create(ctx)),
                  createGoogleRoutes(ctx), createReportsRoutes(ctx), createRatesRoutes(ctx)];
 
   async function control(req, res, path, q, body) {
@@ -140,7 +139,9 @@ export function createDewMock(helpers) {
     const q = url.searchParams;
     // Bodies are read once here so the request log can show them and handlers get them as `ctx.body`.
     let body = null;
-    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') body = await helpers.readBody(req, 64 * 1024 * 1024, true);
+    // A report's recording (`/__mock/upload/…`, the stand-in for Convex's upload URL) can be 100 MB.
+    const bodyLimit = path.startsWith('/__mock/upload/') ? 128 * 1024 * 1024 : 64 * 1024 * 1024;
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') body = await helpers.readBody(req, bodyLimit, true);
     const entry = {method: req.method, path, time: Date.now(), headers: {
       authorization: req.headers.authorization || null, contentType: req.headers['content-type'] || null,
       accept: req.headers.accept || null, ifNoneMatch: req.headers['if-none-match'] || null,
@@ -166,6 +167,6 @@ export function createDewMock(helpers) {
 }
 
 function newState() {
-  return {users: new Map(), magicLinks: new Map(), sigmaosSignIns: new Map(), sigmaosAccounts: new Map(), sigmaosDumpLinks: new Map(),
-          counters: {}, google: newGoogleState(), reports: [], holdMeMs: 0};
+  return {users: new Map(), magicLinks: new Map(),
+          counters: {}, google: newGoogleState(), reports: [], reportUploads: new Map(), reportFiles: new Map(), holdMeMs: 0};
 }

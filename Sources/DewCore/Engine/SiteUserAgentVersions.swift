@@ -6,7 +6,7 @@ import Foundation
 /// versionhistory.googleapis.com), stable, else beta or dev of that major. A major never borrows another's build, and a
 /// build is never made up: a major missing here reports the engine's own Chromium build, as before the table.
 ///
-/// Refresh it whenever the engine moves (the engine train's PR checklist): the engine's major, and the builds of it
+/// Refresh it whenever the engine moves (part of every engine move): the engine's major, and the builds of it
 /// Microsoft and Google ship now. Nothing is fetched on the user's Mac.
 public enum SiteUserAgentVersions {
   public struct Builds: Equatable, Sendable {
@@ -20,9 +20,9 @@ public enum SiteUserAgentVersions {
     }
   }
 
-  /// As of 2026-12-05. 159's Edge is its beta (no 159 stable yet).
+  /// As of 2026-12-07. 159's Edge is its beta (no 159 stable yet).
   public static let byMajor: [Int: Builds] = [
-    158: Builds(edgeMac: "158.0.4370.61", chromeMac: "158.0.8127.108", chromeAndroid: "158.0.8127.108"),
+    158: Builds(edgeMac: "158.0.4370.61", chromeMac: "158.0.8127.109", chromeAndroid: "158.0.8127.108"),
     159: Builds(edgeMac: "159.0.4402.43", chromeMac: "159.0.8154.59", chromeAndroid: "159.0.8154.58"),
   ]
 

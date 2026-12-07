@@ -1100,7 +1100,7 @@ private final class ImportWhatColumn: SetupPageColumn {
       return Callout(icon: "checkmark", title: "\(browser.displayName) stays as it was", detail: nil, done: true)
     } else if browser == .sigmaOSAccount, flow.activePrompt == nil {
       // Nothing on this Mac is read: the box says where it comes from instead of a macOS prompt.
-      let callout = SetupImport.sigmaOSAccountCallout(system.importer?.sigmaOSAccount())
+      let callout = SetupImport.sigmaOSAccountCallout(system.importer?.sigmaOSAccount?.listing)
       return Callout(icon: "icloud.fill", title: callout.title, detail: callout.detail, e2e: "setup.importHeadsUp")
     } else if let prompt = flow.activePrompt ?? flow.upcomingPrompts.first {
       switch prompt {

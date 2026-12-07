@@ -71,7 +71,7 @@ public final class OnboardingModel {
   /// The current page's dot, from 1.
   public var step: Int { (path.firstIndex(of: page) ?? 0) + 1 }
 
-  /// The import step can still list the SigmaOS account Dew's server finds (`DewBackend.checkSigmaOSAccount` is asked
+  /// The import step can still list a SigmaOS account (`ImportBrowser.sigmaOSAccount`, which Dew's own build looks for
   /// only then): setup is on, not the short one (no import step), and nothing is coming in or came in from it. Pages
   /// after the import step count: Back reaches it.
   public var listsSigmaOSAccount: Bool {

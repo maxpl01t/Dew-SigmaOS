@@ -9,9 +9,9 @@ public enum ImportBrowser: String, CaseIterable, Sendable, Identifiable, Codable
   /// merged by `SigmaOSImportService` (not `BrowserImporter`), its cookies by `SigmaOSCookieImporter`, its saved passwords
   /// by the passwords helper behind Touch ID (`ImportPermission.touchID`).
   case sigmaOS = "sigmaos"
-  /// The person's SigmaOS account, found by Dew's server (`DewBackend.checkSigmaOSAccount`): its last cloud session,
-  /// which the trade brings (`DewBackend.tradeSigmaOSAccount`), merged as SigmaOS's own. No folder, nothing on this Mac read, no
-  /// macOS prompt; only setup's import step lists it, by its own rule (`SigmaOSSources`).
+  /// The person's SigmaOS account, which only Dew's own build lists (`ImportSystem.sigmaOSAccount`): its last session,
+  /// merged as SigmaOS's own. No folder, nothing on this Mac read, no macOS prompt; only setup's import step lists it,
+  /// by its own rule (`SigmaOSSources`).
   case sigmaOSAccount = "sigmaos-account"
 
   /// How the data is stored: Chromium's profile folders, Firefox's (Zen is a Firefox), Safari's or Orion's (WebKit),
@@ -178,8 +178,8 @@ public enum ImportBrowser: String, CaseIterable, Sendable, Identifiable, Codable
     // saved passwords and its extensions (from its container: `SigmaOSImportScanner.extensions`).
     case .sigmaOS: return [.session, .bookmarks, .history, .cookies, .passwords, .extensions]
     // The account's: the same but its extensions (the session has no copy of them for the store's install), its logins
-    // only for an address SigmaOS proved and its passwords only when the helper counts some here
-    // (`SetupImport.sigmaOSAccountTypes`).
+    // only when its listing brings them (`SigmaOSAccountListing.bringsLogins`) and its passwords only when the helper
+    // counts some here (`ImportSystem.importTypes`).
     case .sigmaOSAccount: return [.session, .bookmarks, .history, .cookies, .passwords]
     default: return [.session, .bookmarks, .history, .cookies, .passwords, .extensions]
     }

@@ -96,41 +96,6 @@ public struct DewAPIClient: Sendable {
     _ = try await send(request("DELETE", "/v1/me", token: token))
   }
 
-  /// `POST /v1/me/import/sigmaos {sigmaosToken}`: brings the SigmaOS account with the same email over.
-  public func importSigmaOS(sigmaOSToken: String, token: String) async throws -> DewUser {
-    struct Body: Encodable { let sigmaosToken: String }
-    struct Response: Decodable { let user: DewUser }
-    return try Self.decode(Response.self, try await send(json("POST", "/v1/me/import/sigmaos", token: token, body: Body(sigmaosToken: sigmaOSToken)))).user
-  }
-
-  /// `GET /v1/me/sigmaos`: whether the account's address has a SigmaOS account whose cloud session can come over
-  /// (the server asks SigmaOS's export route once).
-  public func sigmaOSAccount(token: String) async throws -> SigmaOSAccountCheck {
-    try Self.decode(SigmaOSAccountCheck.self, try await send(request("GET", "/v1/me/sigmaos", token: token)))
-  }
-
-  /// `POST /v1/me/import/sigmaos/cloud`: the SigmaOS account's name and photo come over, and its last cloud session's
-  /// link.
-  public func importSigmaOSCloud(token: String) async throws -> SigmaOSCloudImport {
-    try Self.decode(SigmaOSCloudImport.self, try await send(json("POST", "/v1/me/import/sigmaos/cloud", token: token, body: [String: String]())))
-  }
-
-  /// A SigmaOS cloud session from the short-lived link the import gave (no credentials; only a 200 counts). Refused
-  /// above `maxSigmaOSSessionBytes` once downloaded (the transport reads the whole body), so it's never parsed, which
-  /// takes several times its size.
-  public func downloadSigmaOSSession(_ url: URL) async throws -> Data {
-    var r = URLRequest(url: url)
-    r.httpMethod = "GET"
-    let tooBig = DewAPIError.invalidInput("Your SigmaOS data is too big to bring over.")
-    let (data, response) = try await callTransport { try await transport.send(r) }
-    guard response.statusCode == 200 else { throw DewAPIError.http(status: response.statusCode, message: nil) }
-    if response.expectedContentLength > Int64(Self.maxSigmaOSSessionBytes) || data.count > Self.maxSigmaOSSessionBytes { throw tooBig }
-    return data
-  }
-
-  /// A large profile's session, about 2.5k pages and 20k history items, is tens of MB.
-  public static let maxSigmaOSSessionBytes = 200 * 1024 * 1024
-
   // MARK: Cloud sync
 
   /// `DELETE /v1/sync` (Reset account: every synced record goes).

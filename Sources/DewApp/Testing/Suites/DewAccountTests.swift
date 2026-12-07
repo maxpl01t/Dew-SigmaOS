@@ -12,8 +12,8 @@ private enum Expect { case full, short, skipped }
 }
 
 /// The Dew account against the mock server (`scripts/mock-dew`): sign-in flows (emailed code and link, Apple, Google),
-/// the check-in, the wire format (`Authorization: Bearer`, device headers), sign-in links from pages, log out, bringing a
-/// SigmaOS profile over.
+/// the check-in, the wire format (`Authorization: Bearer`, device headers), sign-in links from pages, log out, and
+/// bringing SigmaOS over from this Mac.
 final class DewAccountSuites: E2ESuiteProvider {
   /// The window became the sign-in card and the card is laid out at its size (the card shows at the window's old size
   /// for a moment, until the window has shrunk).
@@ -1393,7 +1393,7 @@ final class DewAccountSuites: E2ESuiteProvider {
         email.mouseExited(with: event)
       }
 
-      s.test("Account information, and bringing a SigmaOS profile over (same email only)", requires: ui) { ctx in
+      s.test("Account information", requires: ui) { ctx in
         try await E2EDew.resetMock(ctx)
         let backend = try E2EDew.backend(ctx)
         let (_, w) = try await ctx.shell()
@@ -1412,30 +1412,9 @@ final class DewAccountSuites: E2ESuiteProvider {
         await ctx.sleep(0.4)
         ctx.capture(w, "account-information")
         env.modals.dismiss()
-
-        // The SigmaOS session is made up here: tests never read the installed SigmaOS's data.
-        let picture = try ctx.fixture("/dew-agent/banner.png").absoluteString
-        try await E2EDew.mock(ctx, "POST", "/__mock/sigmaos-signin", body: ["token": "dew-other", "email": "someone-else@example.com", "name": "Other"])
-        try await E2EDew.mock(ctx, "POST", "/__mock/sigmaos-signin", body: ["token": "dew-member", "email": "Member@example.com", "name": "Member From SigmaOS", "pictureUrl": picture])
-        do {
-          try await backend.account.importSigmaOSProfile(SigmaOSSession(token: "sigmaos-other"))
-          ctx.expect(false, "another email's SigmaOS account is refused")
-        } catch {
-          let message = DewAPIError.from(error).errorDescription ?? ""
-          ctx.expect(message.contains("someone-else@example.com"), "says whose SigmaOS account it is", message)
-        }
-        ctx.expect(backend.account.profile?.importedFromSigmaOS == false, "nothing imported")
-        try await backend.account.importSigmaOSProfile(SigmaOSSession(token: "sigmaos-member"))
-        ctx.expectEqual(backend.account.profile?.name, "Member From SigmaOS", "the SigmaOS name comes over (the account had only its mascot's)")
-        ctx.expectEqual(backend.account.profile?.profileURL?.absoluteString, picture, "and the SigmaOS picture")
-        ctx.expect(backend.account.profile?.importedFromSigmaOS == true, "the account remembers it")
-        env.modals.present(.accountPreferences(.account))
-        _ = try await ctx.visibleControl("account.name", in: w, "the account's name")
-        ctx.expect(E2EViewFrames.frame("account.importSigmaOS", in: w) == nil, "Bring over isn't offered again")
-        await ctx.sleep(0.3)
-        ctx.capture(w, "account-imported-sigmaos")
       }
 
+      s.addTests(at: "accountInformation")
       addSetupTests(s)
       addSigmaOSMoveTests(s)
     }]

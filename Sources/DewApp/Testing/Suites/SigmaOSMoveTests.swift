@@ -5,10 +5,8 @@ import AppKit
 import DewCore
 import GRDB
 
-/// Bringing SigmaOS over, against the mock: a new account with SigmaOS on this Mac is offered its data once. Without
-/// SigmaOS here, nothing after setup: the SigmaOS account's cloud session comes over only in setup's import step
-/// (`SetupFlowTests`). Tests never read the installed SigmaOS nor reach its servers: its sign-in, its container and its
-/// import are stood in for here, its export route by the mock (`scripts/mock-dew/sigmaos.mjs`).
+/// Bringing SigmaOS over from this Mac. Tests never read the installed SigmaOS: its container and its import are stood
+/// in for here.
 extension DewAccountSuites {
   func addSigmaOSMoveTests(_ s: E2ESuite) {
     let ui: Set<E2ERequirement> = [.fixtures, .shellDriver]
@@ -23,17 +21,14 @@ extension DewAccountSuites {
       let oldInstalled = backend.sigmaOSInstalled
       let oldImported = backend.sigmaOSDataImported
       let oldImport = backend.importSigmaOSData
-      let oldRead = backend.readSigmaOSSession
       let oldAllow = backend.allowReadingSigmaOS
       // A test run doesn't offer it unless it asks (`DewBackend.offersSigmaOSData`).
       let oldOffers = backend.offersSigmaOSData
       backend.offersSigmaOSData = true
       var dataImports = 0
-      var dataImported = false
       backend.sigmaOSInstalled = { true }
-      backend.sigmaOSDataImported = { dataImported }
+      backend.sigmaOSDataImported = { false }
       backend.importSigmaOSData = { dataImports += 1 }
-      backend.readSigmaOSSession = { SigmaOSSession(token: "sigmaos-offer") }
       backend.allowReadingSigmaOS = { true }
       app.defaults.removeObject(forKey: SigmaOSOffer.shownDefaultsKey)
       app.defaults.removeObject(forKey: SigmaOSOffer.setupListedDefaultsKey)
@@ -43,13 +38,10 @@ extension DewAccountSuites {
         backend.sigmaOSInstalled = oldInstalled
         backend.sigmaOSDataImported = oldImported
         backend.importSigmaOSData = oldImport
-        backend.readSigmaOSSession = oldRead
         backend.allowReadingSigmaOS = oldAllow
         env.modals.dismiss()
         backend.account.logOut()
       }
-      try await E2EDew.mock(ctx, "POST", "/__mock/sigmaos-signin", body: ["token": "sigmaos-offer", "email": "offer@example.com", "name": "Offer From SigmaOS"])
-
       // A new account whose setup listed SigmaOS at its import step: they chose there, so no offer follows setup.
       app.defaults.set(true, forKey: SigmaOSOffer.setupListedDefaultsKey)
       try await E2EDew.signIn(ctx, email: "offer@example.com", name: "Offer", newAccount: true)
@@ -80,25 +72,15 @@ extension DewAccountSuites {
       await ctx.sleep(0.8)
       ctx.expect(env.modals.modal == nil, "not offered a second time")
 
-      // Settings › Account keeps it: one click brings both halves.
+      // Settings › Account keeps it.
       env.modals.present(.accountPreferences(.account))
       _ = try await ctx.visibleControl("account.importSigmaOS", in: w, "Bring over your SigmaOS data")
       await ctx.sleep(0.3)
       ctx.capture(w, "account-sigmaos-row")
-      await backend.bringOverSigmaOS()
-      ctx.expectEqual(dataImports, 1, "the data import ran")
-      ctx.expectEqual(backend.account.profile?.name, "Offer", "a name given in Dew is kept")
-      ctx.expect(backend.account.profile?.importedFromSigmaOS == true, "the profile came over")
-      dataImported = true
-      env.modals.dismiss()
-      try await ctx.waitUntil("Settings closed", timeout: 3) { E2EViewFrames.frame("account.name", in: w) == nil }
-      env.modals.present(.accountPreferences(.account))
-      _ = try await ctx.visibleControl("account.name", in: w, "the account's name")
-      await ctx.sleep(0.3)
-      ctx.expect(E2EViewFrames.frame("account.importSigmaOS", in: w) == nil, "nothing left to bring over: the row goes")
-      await ctx.sleep(0.3)
-      ctx.capture(w, "account-sigmaos-brought-over")
     }
+
+    // Bring it over in Settings › Account with the SigmaOS account's half, in Dew's own build.
+    s.addTests(at: "sigmaOSMove.offer")
 
     s.test("SigmaOS's folder kept by macOS: Bring it over asks once to Authorize its Data folder, with no file to pick; closed, nothing more",
            requires: ui) { ctx in
@@ -157,46 +139,7 @@ extension DewAccountSuites {
       ctx.expectEqual(asked.count, 2, "Dew may read it now: no panel")
     }
 
-    s.test("an account without SigmaOS here, signed in with no setup to run: Dew's server isn't asked about its SigmaOS account, no question, and Settings › Account has no SigmaOS row",
-           requires: ui) { ctx in
-      try await E2EDew.resetMock(ctx)
-      let backend = try E2EDew.backend(ctx)
-      let (_, w) = try await ctx.shell()
-      let app = try ctx.unwrap(E2EDew.app, "app")
-      let env = try ctx.unwrap(app.commandSystem?.env, "commands")
-      ctx.expect(!backend.sigmaOSInstalled(), "automated runs never see an installed SigmaOS")
-      ctx.expect(app.onboarding == nil, "past setup (automated runs skip it)")
-      let oldOffers = backend.offersSigmaOSData
-      backend.offersSigmaOSData = true
-      app.defaults.removeObject(forKey: SigmaOSOffer.shownDefaultsKey)
-      defer {
-        backend.offersSigmaOSData = oldOffers
-        env.modals.dismiss()
-        backend.account.logOut()
-      }
-      ctx.onCleanup { await Self.waitForWindowToSettle(w, ctx) }
-
-      // A SigmaOS account with a cloud session, which a check would find.
-      try await E2EDew.mock(ctx, "POST", "/__mock/sigmaos-account", body: [
-        "email": "cloud@example.com", "id": "L-CLOUD", "name": "Cloud From SigmaOS", "signInMethod": "email",
-        "lastUsed": ["at": 1_790_000_000.5], "dump": ["properties": ["time": 1_790_000_000.5], "workspaces": []]])
-      try await E2EDew.signIn(ctx, email: "cloud@example.com", name: "Cloud", newAccount: true)
-      try await ctx.waitUntil("checked in", timeout: 5) { backend.account.profile?.email == "cloud@example.com" }
-      // The check would go out right after the check-in (`onUserRefreshed`): give it the time it would take.
-      await backend.account.checkIn()
-      await ctx.sleep(0.8)
-      ctx.expectEqual(try await E2EDew.requests(ctx, path: "/v1/me/sigmaos").count, 0, "Dew's server isn't asked")
-      ctx.expect(backend.sigmaOSAccount == nil, "no answer")
-      ctx.expect(env.modals.modal == nil, "no question")
-
-      env.modals.present(.accountPreferences(.account))
-      _ = try await ctx.visibleControl("preferences.sync.tile.Cookies", in: w, "Account's Sync")
-      ctx.expect(E2EViewFrames.frame("account.importSigmaOS", in: w) == nil, "no SigmaOS row")
-      ctx.expect(!SigmaOSOffer.hasSomethingToBringOver(backend), "nothing to bring over from Settings")
-      await ctx.sleep(0.3)
-      ctx.capture(w, "sigmaos-cloud-account-no-row")
-      await backend.bringOverSigmaOS()
-      ctx.expectEqual(try await E2EDew.requests(ctx, path: "/v1/me/import/sigmaos/cloud").count, 0, "Bring it over can't reach its session")
-    }
+    // Without SigmaOS here, in Dew's own build: its server isn't asked.
+    s.addTests(at: "sigmaOSMove.withoutSigmaOS")
   }
 }

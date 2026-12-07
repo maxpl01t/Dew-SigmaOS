@@ -2563,7 +2563,7 @@ final class KeyEventPipelineTests: XCTestCase {
     XCTAssertTrue(context.log.contains("handlePopup(close)"))
   }
 
-  /// Over a Peek, the app's keys that leave the page or open something run (report, 4 Dec 2026: ⌃Tab and ⌘T did
+  /// Over a Peek, the app's keys that leave the page or open something run (a bug: ⌃Tab and ⌘T did
   /// nothing): ⌘T, ⌃Tab and ⌃⇧Tab before its page, also while one of its fields is typed in, in both styles. ⌘R (it would
   /// reload the page under it) and single keys stay its page's; D still closes it. A sign-in pop-up keeps its own keys; a
   /// Peek in a mini-window gets the mini-window's (⌘N, never ⌘T); Close Peek put on ⌘T wins there.

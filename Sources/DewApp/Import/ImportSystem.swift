@@ -74,11 +74,9 @@ final class ImportSystem {
   /// bringing them over (Touch ID first). Nil: SigmaOS's import has no passwords to count.
   @ObservationIgnored var countSigmaOSPasswords: (@MainActor () async -> Int?)?
   @ObservationIgnored var bringOverSigmaOSPasswords: (@MainActor () async -> SigmaOSPasswordImportFlow.ImportOutcome)?
-  /// The SigmaOS account Dew's server found for the address (`DewBackend.sigmaOSAccount`, checked while setup's import
-  /// step can list it), listed as its own source (`ImportBrowser.sigmaOSAccount`) in setup only; nil lists none. And the
-  /// trade that brings it (`DewBackend.tradeSigmaOSAccount`).
-  @ObservationIgnored var sigmaOSAccount: @MainActor () -> SigmaOSAccountCheck? = { nil }
-  @ObservationIgnored var tradeSigmaOSAccount: (@MainActor () async throws -> SigmaOSTrade)?
+  /// A SigmaOS account, listed as its own source (`ImportBrowser.sigmaOSAccount`) in setup only, and bringing it over.
+  /// Only Dew's own build has one (`SigmaOSAccountExtras.importerMade`); nil lists none.
+  @ObservationIgnored var sigmaOSAccount: (any SigmaOSAccountSource)?
   /// Reads SigmaOS's store off the main actor (E2E: a store built in code, read the same way past macOS's check).
   @ObservationIgnored var readSigmaOS: @Sendable (BrowserImportLocator) -> SigmaOSImportScanner.Result = {
     SigmaOSImportScanner(locator: $0).scan()
@@ -201,28 +199,28 @@ final class ImportSystem {
     }
   }
 
-  /// What `browser` can bring: its kinds, but the SigmaOS account's logins only for an address SigmaOS proved, and its
+  /// What `browser` can bring: its kinds, but the SigmaOS account's logins only when its listing brings them, and its
   /// passwords only once the helper counts some here (`scanSigmaOSAccount`).
   func importTypes(_ browser: ImportBrowser) -> [ImportDataType] {
     guard browser == .sigmaOSAccount else { return browser.supportedTypes }
-    let proven = sigmaOSAccount()?.emailProven == true
-    return browser.supportedTypes.filter { $0 != .passwords && ($0 != .cookies || proven) }
+    let logins = sigmaOSAccount?.listing?.bringsLogins == true
+    return browser.supportedTypes.filter { $0 != .passwords && ($0 != .cookies || logins) }
   }
 
   /// The SigmaOS account the person found (`sigmaOSAccount`) next to this Mac's SigmaOS, by `SigmaOSSources`' rule: in
   /// place of it when this Mac has no store, beside it (newer first) when the account was used well after the store last
   /// changed. Each says which it is when both show.
   private func listingSigmaOSAccount(_ options: [ImportBrowserOption]) -> [ImportBrowserOption] {
-    guard let check = sigmaOSAccount(), check.available, check.hasAccount else { return options }
+    guard let found = sigmaOSAccount?.listing else { return options }
     var options = options
     let local = options.firstIndex { $0.browser == .sigmaOS }
     let changed = local == nil ? nil : locator.sigmaOS.storeLastChanged()
     // This Mac's store is looked at only when its SigmaOS is listed (never from a dev copy or test run on the real home).
-    let listing = SigmaOSSources.listing(check: check, localListed: local != nil, localStore: local != nil && locator.hasData(for: .sigmaOS),
+    let listing = SigmaOSSources.listing(account: found, localListed: local != nil, localStore: local != nil && locator.hasData(for: .sigmaOS),
                                          localChanged: changed)
     guard listing.account else { return options }
     let account = ImportBrowserOption(browser: .sigmaOSAccount, isInstalled: false, hasData: true, isDefault: false, permission: nil,
-                                      summary: Self.sigmaOSAccountLine(check))
+                                      summary: Self.sigmaOSAccountLine(found))
     guard let local else { return options + [account] }
     guard listing.local else {
       options[local] = account
@@ -234,8 +232,8 @@ final class ImportSystem {
   }
 
   /// The SigmaOS account's line in the list: "Last used Mar 4". The device it was used on stays unsaid.
-  static func sigmaOSAccountLine(_ check: SigmaOSAccountCheck) -> String {
-    check.lastUsedDate.map { "Last used \(shortDate($0))" } ?? "Your last SigmaOS session"
+  static func sigmaOSAccountLine(_ found: SigmaOSAccountListing) -> String {
+    found.lastUsed.map { "Last used \(shortDate($0))" } ?? "Your last SigmaOS session"
   }
 
   /// "Mar 4", with the year when it isn't this one ("Mar 4, 2025").
@@ -329,8 +327,8 @@ final class ImportSystem {
   }
 
   func hasData(_ browser: ImportBrowser) -> Bool {
-    // The SigmaOS account: on Dew's server, not this Mac.
-    browser == .sigmaOSAccount ? sigmaOSAccount()?.hasAccount == true : locator.hasData(for: browser)
+    // The SigmaOS account: not on this Mac.
+    browser == .sigmaOSAccount ? sigmaOSAccount?.listing != nil : locator.hasData(for: browser)
   }
 
   /// Highlights `browser` on the picker step and starts counting it in the background (when readable without a prompt),
@@ -1766,8 +1764,8 @@ struct ImportProblem: Equatable {
       self.init(kind: .cancelled, kinds: cancelled, canContinueWithout: landed,
                 message: landed ? "Import stopped: your \(names(cancelled)) weren't imported." : "Import cancelled. Nothing was imported.")
     } else if !broken.isEmpty, browser == .sigmaOSAccount, case .unreadable(let reason)? = relevant[broken[0]], !reason.isEmpty {
-      // The trade's own words (`DewBackend.sigmaOSTradeMessage`): too many tries, SigmaOS not answering, no account any more.
-      // Only the trade's refusal has a reason: a failed merge after it has none, and says it couldn't be read.
+      // Bringing it over failed with words of its own (`SigmaOSAccountSource.message`). Only that refusal has a reason:
+      // a failed merge after it has none, and says it couldn't be read.
       self.init(kind: .failed, kinds: broken, canContinueWithout: landed, message: reason)
     } else if !broken.isEmpty {
       self.init(kind: .failed, kinds: broken, canContinueWithout: landed,

@@ -218,8 +218,8 @@ final class OnboardingModelTests: XCTestCase {
     XCTAssertEqual(resumed.page, .welcome)
   }
 
-  /// Dew's server is asked about a SigmaOS account only while the import step can still list it: through setup (Back
-  /// reaches it from later pages), not once an import runs or ran, not in the short setup, never once setup is done.
+  /// A SigmaOS account is looked for only while the import step can still list it: through setup (Back reaches it from
+  /// later pages), not once an import runs or ran, not in the short setup, never once setup is done.
   func testListsSigmaOSAccountOnlyWhileTheImportStepCanShowIt() {
     let model = OnboardingModel()
     XCTAssertTrue(model.listsSigmaOSAccount, "the browsers")

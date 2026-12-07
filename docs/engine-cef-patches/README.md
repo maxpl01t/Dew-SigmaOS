@@ -1,8 +1,8 @@
 # Dew's Chromium patches (CEF 158)
 
 The release engine is CEF 158.0.3 (commit `8c29be2`, branch 8127), Chromium 158.0.8127.18. `scripts/build-codec-cef.sh`
-applies every `*.patch` here, in name order, to the tree `../cef-chromium-build-158` next to the main checkout, and the
-publisher checks that the release engine holds exactly this list.
+applies every `*.patch` here, in name order, to the tree `../cef-chromium-build-158` next to the main checkout. Dew's
+releases are built only with an official engine that holds exactly this list.
 
 Patches may stack: a later patch may edit lines an earlier one added (0044 and 0047 sit on 0022's, 0050 on
 0009's). So whether a patch is "already applied" isn't asked patch by patch. `scripts/engine-source-state.py` takes the
@@ -10,8 +10,8 @@ files the patches touch as they were before Dew's patches (their HEAD, plus CEF'
 temp copy one patch at a time, in name order, and finds the step the tree's files equal: all of them is applied, an
 earlier step means the rest still have to go on (`build-codec-cef.sh` applies them), and no step at all is a patch
 applied twice or a change outside the list. Nothing is reversed, so an identical block elsewhere in a file can't
-mislead it. The train's fresh clone of the shared tree uses the same replay (`engine_tree.py`), and so does its
-incremental tree when the list changes: it is moved to the new list's replay, never by reversing a patch. A patch only
+mislead it. Dew's official engine builds use the same replay, in a fresh tree and in an incremental one
+when the list changes: that one is moved to the new list's replay, never by reversing a patch. A patch only
 has to apply in name order after the ones before it. Not supported, and refused by name: git copy patches, and a patch
 that turns a directory into a file or back. Before 2026-11-26 each patch had to reverse on its own with the rest
 applied, which is why some notes below say a patch keeps out of another's hunks.
@@ -19,14 +19,14 @@ applied, which is why some notes below say a patch keeps out of another's hunks.
 A tree that holds an older list is at no point of a new one when a patch joins with a lower number than patches the
 tree already has (0024 and 0025 sort before 0028), so `build-codec-cef.sh` on it stops: `--official` at once, a dev
 build after a warning, when its patch-by-patch fallback reaches a stacked hunk (0044 and 0047 rewrote 0022's).
-Rebuild such a tree from the files as they were before Dew's patches (their HEAD plus CEF's own patches), or let the
-train's incremental tree move to the new list by replay.
+Rebuild such a tree from the files as they were before Dew's patches (their HEAD plus CEF's own patches), or move it
+to the new list by replay.
 
 `pending/` holds patches that are on main but not in the release engine yet: new ones, and updates of patches here. A
 shipped patch changes in place, one patch per concern: its new version waits in `pending/` under exactly its name until
-the engine train builds an engine with it and its PR writes it over the file here (`pending/README.md`). Earlier
-changes were new patches on top of the old one (0044 and 0047 on 0022) or, before the train, edits here with the
-release engine rebuilt by hand (0026's v2).
+the next official engine is built with it and that engine's change writes it over the file here
+(`pending/README.md`). Earlier changes were new patches on top of the old one (0044 and 0047 on 0022) or edits here
+with the release engine rebuilt by hand (0026's v2).
 
 The patches' names are `dew_…` (exports), `dew-…` (switches), `Dew…` (types, `DewExtensionLease`) and
 `-dew_add/removeChromiumNotificationDelegate:` (0038's selectors on the embedder): the app looks each export up as
@@ -131,8 +131,8 @@ a 158 engine without 0035.
 
 The ones that waited in `pending/` and joined the 158 release engine together (2026-11-26):
 engine `4C4C44CA-5555-3144-A102-5A647A7D6BB3` (`cef_binary_158.0.3+g8c29be2+chromium-158.0.8127.18_macosarm64_codecs_patched_official`),
-the same CEF and Chromium as above, built `--official` with every patch here applied in name order (the first engine
-train job with stacked patches: 0050 edits after 0009's exports, and the check replays the list in order). None changes
+the same CEF and Chromium as above, built `--official` with every patch here applied in name order (the first official
+engine with stacked patches: 0050 edits after 0009's exports, and the check replays the list in order). None changes
 a feature default or touches os_crypt, the cookie store's code or profile storage. The app looks up
 their exports and falls back without them, as each story says; 0025 has none.
 
@@ -555,5 +555,56 @@ storage.
 - `0053-screen-share-picker-in-embedder.patch` (updated from `4C4C448B`: one hunk header only). The context line
   names the function before the hunk by its name now (`dew_media_allowed_once_v1`, patch 0033's); `git apply` ignores
   that text.
+
+The ones that waited in `pending/` and joined the 158 release engine together (2026-12-07): engine
+`4C4C44BD-5555-3144-A1A1-7357F8CE2009` (`cef_binary_158.0.3+g8c29be2+chromium-158.0.8127.18_macosarm64_codecs_patched_official`),
+the same CEF and Chromium as above, built `--official` with every patch here applied in name order. None changes a
+feature default or touches os_crypt, the cookie store's code or profile storage, and none has an export.
+
+- `0079-extension-update-checks-without-usage-data.patch` (extension update checks carry no usage data). With
+  `--dew-strip-extension-update-data`, which `DewEngineCore.mm` passes, a Web Store extension's update check
+  (`update.googleapis.com/service/update2/json`, `@updater: chromiumcrx`) keeps what the server answers from (ids,
+  versions, `prodversion`, `acceptformat`, `protocol`, `@os`/`arch`/`os.platform`/`os.arch`, `updatecheck`, and `lang`,
+  `cohort`, `installsource`, `ap`, `cached_items`, `dedup`, `ismachine`, `updaterversion`, `os.deviceformfactor` and the
+  random `requestid` / `sessionid`) and loses the roll-call and active-day `ping`, `installdate`, `iid`, `installedby`,
+  `enabled` / `disabled`, `hw`, `domainjoined` and `os.version`; extensions send no event pings (install, update,
+  uninstall, download metrics); the older manifest check (`update2/crx`, extensions not installed yet) sends no `ping=`
+  and no `installedby=`. Three Chromium files (`chrome_update_client_config.cc`, `extension_downloader.cc`,
+  `manifest_fetch_data.cc`), no other patch touches them; the component updater (its own configurator) is unchanged. No
+  export: a framework without the patch ignores the switch and sends Chrome's checks, so nothing on the app side needs a
+  fallback. Still to see: a real extension update end to end on an engine with 0079 (the dev engine's checks got
+  `noupdate`; the update offer was seen on a stripped body sent by hand): the first official engine with it should see
+  one succeed.
+- `0080-pdf-scroll-moves-drawn-picture.patch` (the PDF's picture moves on the frame the scroll lands in). The PDF
+  viewer draws the PDF in a position:fixed `<embed>` that PDFium paints on the PDF renderer's main thread, and its
+  `PaintManager` paints after the frame that brought the scroll, so the moved picture showed a frame late at best, and
+  not at all while PDFium painted. `PdfViewWebPlugin` now keeps the scroll since its snapshot (`DidScroll`) and
+  `Paint()` draws the snapshot moved by it over the background colour, so the uncovered strip shows the background until
+  the next snapshot; a new snapshot starts at zero, and zoom, a pinch, a resize, a new layout (rotate, two-up,
+  presentation mode, print preview's pages or a replaced preview document) or a jump of a viewport or more stop it
+  until the next snapshot, so those draw as upstream; while Ink strokes are drawn over the snapshot there is no slide, so
+  they stay on their page. `PaintManager::DoPaint` no longer copies the whole previous frame unmoved under the moved copy, and
+  takes its clip off again (`save()` before `clipRegion()`). Files `pdf/paint_manager.cc` and
+  `pdf/pdf_view_web_plugin.{h,cc}`; PDF renderers only.
+- `0081-pdf-plain-wheel-does-not-block.patch` (a flick over a PDF starts without waiting for it). The viewer's
+  non-passive wheel listener on the `<embed>` (for its Ctrl+wheel zoom) made the first wheel event of every flick wait for
+  the PDF renderer's main thread, about 15 ms on a heavy PDF. In a process launched with `--pdf-renderer` (read once),
+  `InputHandlerProxy::HandleMouseWheel` sends a wheel with neither Ctrl nor Cmd to the main thread without blocking, as
+  for a passive listener: presentation mode's page turns still hear it, Ctrl and Cmd wheels, trackpad pinches and pointer
+  lock block as before. Here rather than in the viewer's TypeScript: a listener is passive for every event or none, and
+  the Ctrl wheel must stay cancelable. One file, `third_party/blink/renderer/platform/widget/input/input_handler_proxy.cc`.
+- `0082-notch-like-continuous-wheel-animates.patch` (mice that send notches as continuous events glide). Chromium takes
+  every continuous scroll event as precise pixels and never animates them; some mice and drivers (Logitech's
+  high-resolution wheels with Logi Options+) send each notch so, with no phase. Such an event now animates as a plain
+  wheel's notch when it moves a line or more (10 points). Phase-less events are one scroll gesture to cc until a 500 ms
+  gap, and an animation's next tick overwrites a precise update mixed into it, so within a gesture the mode only goes
+  from precise to animated, and a run (events under 25 ms apart) keeps its first event's mode. Wheel-smoothing utilities
+  (Mos, SmoothScroll, Mac Mouse Fix) post phase-less events 8 to 17 ms apart: a glide starting under a line stays precise,
+  one starting at a line or more is eased by cc too (later, same distance); trackpads and the Magic Mouse
+  carry a phase and are untouched, as is a wheel with Control or Command held (zoom). Every page; one file, `components/input/web_input_event_builders_mac.mm`, browser UI thread,
+  no timer.
+
+Dew's side (on main since 2026-12-07, before this engine): a PDF renderer always runs at the display's full rate (the helper's
+`DewMainFrameRate.h`), since its PDF moves only on main frames.
 
 Each patch is a unified diff relative to `chromium/src` (CEF's own files under `cef/`), applied with `git apply -p1`.

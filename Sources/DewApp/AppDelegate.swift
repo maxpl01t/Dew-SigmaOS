@@ -112,8 +112,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     LaunchMarks.mark("app.didFinishLaunching")
     // A build made with Private/ that didn't find its private side is broken, not public (`PrivateExpected`).
     PrivateExpected.check()
-    // What the private side left from an earlier run (pictures half-received for Dew Agent), once the launch has settled.
+    // The private side's part of a finished launch (what it left from an earlier run).
     AppExtras.core?.appLaunched()
+    // What a run that ended mid-way left in the temporary folder: pictures half-received from a drop (Dew Agent's field and a
+    // report's, `DewAgentPicturePasteboard.dropsFolder`), and report pictures and recordings made ready before their sheet
+    // closed (`DewReportMediaPrep`). Gone, in the background, once the launch has settled.
+    let launched = Date()
+    DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 10) {
+      DewAgentPicturePasteboard.clearLeftDrops(before: launched)
+      DewReportMediaPrep.clearLeft(before: launched)
+    }
     LaunchMarks.stepTotals("atDidFinish")
     if let factory = pendingEngineFactory {
       pendingEngineFactory = nil
@@ -1592,16 +1600,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return await SigmaOSPasswordImportFlow.bringOverForImport(app: app)
       }
     }
-    // The SigmaOS account Dew's server found for the address, off wherever the offer is (dev copies and test
-    // runs, unless a test turns it on).
-    importer.sigmaOSAccount = { [weak app] in
-      guard let backend = app?.backend, backend.offersSigmaOSData, backend.account.isSignedIn else { return nil }
-      return backend.sigmaOSAccount
-    }
-    importer.tradeSigmaOSAccount = { [weak app] in
-      guard let backend = app?.backend else { throw CancellationError() }
-      return try await backend.tradeSigmaOSAccount()
-    }
+    // Setup's SigmaOS account source, which only Dew's own build has.
+    AppExtras.sigmaOSAccount?.importerMade(importer, app: app)
     self.importer = importer
     // Lazy Search's suggestion row.
     env.suggestions = app.services.suggestions

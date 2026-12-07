@@ -119,15 +119,16 @@ enum UIScenarios {
   /// `sigmaosfolder`'s stand-in home for SigmaOS's container (a folder of its own in the home folder).
   static let sigmaOSStandInHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Dew Scenario", isDirectory: true)
 
-  /// The two data-step toasts that sit on screen after "Bring it over" has brought SigmaOS's data and profile across —
-  /// the state the passwords step (Touch ID, its progress and result, or a cancel) then stacks onto. Titles/icons match
-  /// the real toasts (`SigmaOSImportFlow`'s "Imported from SigmaOS" and `DewBackend.importSigmaOSProfile`'s profile one,
-  /// posted via `backend.toast` as `.accent`); posted sticky here so one capture catches the whole stack.
+  /// The data-step toasts that sit on screen after "Bring it over" has brought SigmaOS's data across — the state the
+  /// passwords step (Touch ID, its progress and result, or a cancel) then stacks onto. Titles/icons match the real
+  /// toasts: `SigmaOSImportFlow`'s "Imported from SigmaOS", and in Dew's own build the profile one it adds after it
+  /// (posted via `backend.toast` as `.accent`); posted sticky here so one capture catches the whole stack.
   @MainActor static func postSigmaOSDataToasts(_ app: AppState) {
     app.isKeyWindow = true  // the toast layer shows only while the window looks key
     app.toasts.post(Toast(id: "ui.toast.sigmaos.data", title: "Imported from SigmaOS",
                           text: "9 workspaces, 142 pages, 870 history items and 58 signed-in sites.",
                           icon: "checkmark.circle.fill", iconColorRole: .success, sticky: true))
+    guard DewExtras.hasPrivateFeatures else { return }
     app.toasts.post(Toast(id: "ui.toast.sigmaos.profile", title: "Brought over your SigmaOS profile", text: "",
                           icon: "person.crop.circle.badge.checkmark", iconColorRole: .accent, sticky: true))
   }
@@ -346,7 +347,7 @@ enum UIScenarios {
       appletsempty, appletsone, appletstwo, appletsthree, favorites, appletopen, appletsfour, appletpicker, appletpickertyped, appletdrop, appletsdark, appletsownprofile,
       appletnumbers, appletreorder, appletsfive, appletdropthree, appletdropone, appletdropempty, appletsfournarrow, sidebarresizing, appletsemptyresizing, appletcolumnframes,
       appletsprivate, appletsprivateopen, appletsprivateempty,
-      wsextensions, whatsnew, whatsnewearlier, whatsnewlong, whatsnewlongend, whatsnewcode, whatsnewcodedark, updateready, updatereadyanim, updatereadywide, updatereadynarrow, updatereadydark, updatereadylight, updatereadymagicdark, updaterestarting, updatedownloading, updatedownloadingdark, updatecouldntdownload, updatecouldntdownloaddark, updatechecking, updatecheckingdark, updateuptodate, updateuptodatedark, updatecouldntcheck, updatecouldntcheckdark, privatews, privatesearch, privatewsdark, privatethemed, privatesplit, privatenewpage, privateleft, privatefloating,
+      wsextensions, whatsnew, whatsnewearlier, whatsnewlong, whatsnewlongend, whatsnewcode, whatsnewcodedark, updateready, updatereadyanim, updatereadywide, updatereadynarrow, updatereadydark, updatereadylight, updatereadymagicdark, updaterestarting, updatedownloading, updatedownloadingdark, updatecouldntdownload, updatecouldntdownloaddark, updatechecking, updatecheckingdark, updateuptodate, updateuptodatedark, updatecouldntcheck, updatecouldntcheckdark, privatews, privatesearch, privatewsdark, privatethemed, privatesplit, privatenewpage, privatenewpagetyped, privatenewpagereused, privateleft, privatefloating,
       privatecommand, privateshortcut, privatequiet, darkmac,
       longlist, longlistend, longlistside, longlistsideone, longlistfresh, longlistfade, longlistdrag, longlistdragempty,
       privatehistory, syncprefs, autosyncprefs, privatebadgesdark, privatebadgesin, privatebadges,
@@ -763,7 +764,7 @@ enum UIScenarios {
                                 text: "9 workspaces, 142 pages, 870 history items and 58 signed-in sites.",
                                 icon: "checkmark.circle.fill", iconColorRole: .success, sticky: true))
         case .sigmaosbringover:
-          // Step 3b: the profile brought over, right after the data counts (`DewBackend.importSigmaOSProfile`): its
+          // Step 3b: the profile brought over, right after the data counts (`DewCoreExtras.bringOverSigmaOSProfile`): its
           // toast arrives on top of the data one, which sits behind it.
           UIScenarios.postSigmaOSDataToasts(app)
         case .sigmaospwprogress:
@@ -1354,11 +1355,28 @@ enum UIScenarios {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try? await Task.sleep(for: .milliseconds(300))
       case .privatenewpage:
-        // ⇧W's command: a new incognito workspace, its New Page and Lazy Search open over it.
+        // ⇧W's command: a new incognito workspace, its New Page with its own search open.
         app.commandSystem?.env.run(.createPrivateWorkspace)
         try? await Task.sleep(for: .milliseconds(600))
+      case .privatenewpagetyped:
+        // The same with "wiki" typed into its own search: the rows' card under the field, the hat faded out. Typed with
+        // motion off: a background run's window isn't on screen, so the window server never plays the hat's fade.
+        app.commandSystem?.env.run(.createPrivateWorkspace)
+        try? await Task.sleep(for: .milliseconds(600))
+        let policy = AnimationPolicy.app
+        AnimationPolicy.app = .disabled
+        app.commandSystem?.env.currentLazySearchModel()?.searchText = "wiki"
+        try? await Task.sleep(for: .milliseconds(900))
+        AnimationPolicy.app = policy
+      case .privatenewpagereused:
+        // An incognito workspace kept when emptied (a renamed one), its pane empty (the incognito page with no search),
+        // then ⌘T there: the same view gets its New Page's search, the hat moved down under the field.
+        _ = app.actions.createWorkspace(title: "Kept", icon: Workspace.incognitoIcon, isPrivate: true, closesWhenEmpty: false)
+        try? await Task.sleep(for: .milliseconds(600))
+        app.commandSystem?.env.run(.newPage)
+        try? await Task.sleep(for: .milliseconds(900))
       case .privatequiet:
-        // The same New Page without Lazy Search over it (closing Lazy Search there closes the page and the workspace).
+        // The same New Page with its search at rest (no session: the field, its placeholder and chips).
         app.actions.createPrivateWorkspace()
         app.actions.newPage(openCommandBar: false)
         try? await Task.sleep(for: .milliseconds(600))
@@ -2586,7 +2604,7 @@ enum UIScenarios {
         UIScenarios.sidebarWidthBefore = nil
       case .emptyworkspace:
         if let ws = app.currentWorkspace, ws.title == "Empty" { app.actions.deleteWorkspace(ws, undoable: false, userInitiated: false) }
-      case .privatews, .privatesearch, .privatewsdark, .privatethemed, .privatesplit, .privatenewpage, .privateleft, .privatefloating,
+      case .privatews, .privatesearch, .privatewsdark, .privatethemed, .privatesplit, .privatenewpage, .privatenewpagetyped, .privatenewpagereused, .privateleft, .privatefloating,
            .privateshortcut, .privatequiet:
         app.commandSystem?.env.modals.dismiss()
         if self == .privatesplit {

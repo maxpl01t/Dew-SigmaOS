@@ -95,18 +95,14 @@ final class DewAPIClientTests: XCTestCase {
     try await client(t).startEmailSignIn(email: "a@b.com")  // any 2xx is success
   }
 
-  func testProfileUpdatesAndTheSigmaOSImport() async throws {
+  func testProfileUpdates() async throws {
     let t = FakeDewTransport()
     t.set("PATCH", "/v1/me", .json(["user": DewTestConfig.user(name: "Ada")]))
-    t.set("POST", "/v1/me/import/sigmaos", .json(["user": DewTestConfig.user(imported: true)]))
     let c = client(t)
     let renamed = try await c.updateProfile(name: "Ada", token: "t")
     XCTAssertEqual(renamed.name, "Ada")
     _ = try await c.updateProfile(pictureURL: URL(string: "https://p.example/x.png"), token: "t")
-    let imported = try await c.importSigmaOS(sigmaOSToken: "sigmaos-token", token: "t")
-    XCTAssertTrue(imported.importedFromSigmaOS)
     XCTAssertEqual(t.requests("PATCH", "/v1/me").map { $0.jsonBody as? [String: String] }, [["name": "Ada"], ["pictureUrl": "https://p.example/x.png"]])
-    XCTAssertEqual(t.requests("POST", "/v1/me/import/sigmaos").first?.jsonBody as? [String: String], ["sigmaosToken": "sigmaos-token"])
   }
 
   // MARK: Sync
@@ -147,25 +143,14 @@ final class DewMagicLinkTests: XCTestCase {
   }
 }
 
-final class SigmaOSSessionTests: XCTestCase {
-  func testReadsTheToken() throws {
-    XCTAssertEqual(SigmaOSSession.parse(["authToken": try JSONEncoder().encode("sigmaos-token"), "email": "a@b.com"]),
-                   SigmaOSSession(token: "sigmaos-token"), "JSON-encoded")
-    XCTAssertEqual(SigmaOSSession.parse(["authToken": "plain-token"])?.token, "plain-token", "a plain string")
-    XCTAssertNil(SigmaOSSession.parse(["email": "a@b.com"]))
-    XCTAssertNil(SigmaOSSession.parse(["authToken": ""]))
-  }
-
-  func testReadsTheContainerPreferencesFile() throws {
+final class SigmaOSAppTests: XCTestCase {
+  func testInstalledWhenItsContainerIsThere() throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("sigmaos-home-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: home) }
-    let url = SigmaOSSession.preferencesURL(bundleID: "com.sigmaos.sigmaos.macos", home: home)
+    let url = SigmaOSApp.preferencesURL(bundleID: "com.sigmaos.sigmaos.macos", home: home)
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let data = try PropertyListSerialization.data(fromPropertyList: ["authToken": "file-token"], format: .binary, options: 0)
-    try data.write(to: url)
-    XCTAssertEqual(SigmaOSSession.read(home: home)?.token, "file-token")
-    XCTAssertTrue(SigmaOSSession.isInstalled(home: home), "its container is there")
-    XCTAssertFalse(SigmaOSSession.isInstalled(home: home.appendingPathComponent("nobody")))
+    XCTAssertTrue(SigmaOSApp.isInstalled(home: home), "its container is there")
+    XCTAssertFalse(SigmaOSApp.isInstalled(home: home.appendingPathComponent("nobody")))
   }
 }
 

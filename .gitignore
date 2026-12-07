@@ -7,7 +7,7 @@ ThirdParty/downloads/
 xcuserdata/
 .build/
 artifacts/tmp/
-# The remote test runner copies its runs' artifacts back here
+# Runs on another Mac copy their artifacts back here
 artifacts/host-*/
 Dew.xcodeproj/
 experiments/**/node_modules/
@@ -24,3 +24,9 @@ __pycache__/
 Sources/DewCore/DesignSystem/Resources/Fonts/*.ttf
 !Sources/DewCore/DesignSystem/Resources/Fonts/PressStart2P-Regular.ttf
 /.ploy/
+
+# Local agent instructions written by tooling, never committed: Codex reads AGENTS.override.md instead of AGENTS.md,
+# Claude Code reads CLAUDE.local.md beside CLAUDE.md, and .claude/settings.local.json holds a checkout's own settings.
+/AGENTS.override.md
+/CLAUDE.local.md
+/.claude/settings.local.json

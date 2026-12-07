@@ -130,26 +130,22 @@ creation) and the flags exactly as CFNetwork does (unit test compares with WebKi
 - UI: the import window's SigmaOS row ("Import from Browser", the last row when SigmaOS is installed) imports workspaces, pages and history, then the cookies
   of the account store and every separate-cookies workspace (toast: "… · N cookies").
 - **SigmaOS's folder, kept by macOS.** macOS keeps a sandboxed app's container from apps of another team, and SigmaOS
-  is another team's app, so on macOS 27.2 every read of the store, its sidecars, the cookie stores and the sign-in
-  fails with "Operation not permitted", with no prompt (`fileExists` still answers). The import used to fall back to an
-  open panel on `Model.sqlite` that listed all three files: a picked file opens only itself, so `Model.sqlite` failed on
-  its sidecars ("Dew couldn't open that file."), `-wal` wasn't a database, and once all three had been picked it worked,
-  without the logins, which no pick reached. "Bring it over" also read SigmaOS's sign-in at once, before any of that:
-  "SigmaOS isn't signed in". Now (`SigmaOSImportFlow.allowReading`): when Dew can't list the container's `Data`, the
-  Authorize panel (`ImportFolderPanel`, "Click **Authorize** to import from SigmaOS") on `Data`; one pick lets Dew read
-  everything in it from then on (a relaunch, files SigmaOS writes later). Closed: the import ends quietly; authorized
-  but still kept: "Couldn't read your SigmaOS data". "Bring it over" asks first (`DewBackend.allowReadingSigmaOS`),
-  waits for the data import, then reads the sign-in. Already readable (granted before): no panel.
+  is another team's app, so on macOS 27.2 every read of the store, its sidecars and the cookie stores fails with
+  "Operation not permitted", with no prompt (`fileExists` still answers). The import used to fall back to an open panel
+  on `Model.sqlite` that listed all three files: a picked file opens only itself, so `Model.sqlite` failed on its
+  sidecars ("Dew couldn't open that file."), `-wal` wasn't a database, and once all three had been picked it worked,
+  without the logins, which no pick reached. Now (`SigmaOSImportFlow.allowReading`): when Dew can't list the
+  container's `Data`, the Authorize panel (`ImportFolderPanel`, "Click **Authorize** to import from SigmaOS") on `Data`;
+  one pick lets Dew read everything in it from then on (a relaunch, files SigmaOS writes later). Closed: the import ends
+  quietly; authorized but still kept: "Couldn't read your SigmaOS data". "Bring it over" asks first
+  (`DewBackend.allowReadingSigmaOS`), then runs the data import; Dew's own build adds the account's half after it
+  (`DewCoreExtras.bringOverSigmaOSProfile`). Already readable (granted before): no panel.
   Probed in a SIP-on macOS 27.2 VM with real clicks: Authorize on the container itself returns OK and grants nothing; on
   `…/Application Support/SigmaOS` it opens the store but not the cookie stores; on `Data`, all of it. E2E `account/…
   SigmaOS's folder kept by macOS*`; unit `SigmaOSOfferTests`, `SigmaOSStoreLocatorTests.testDataDirectoryToRead`.
-  Someone hit before the fix has the data marked imported, no logins and no profile (Settings › Account still shows
-  Bring over, for the profile): "Bring it over" runs the data half again, after the one Authorize, while the profile
-  is still to come and no login import has read its stores yet (`AppStateKey.sigmaOSLoginsMarker`, set once
-  `importCookies` read every store it found). The store isn't merged twice (`SigmaOSImportService`'s marker: "Already
-  imported"), the cookie half runs anyway and logins Dew has win, then the profile comes. Once the logins were read, a
-  later try (SigmaOS not signed in, a server refusal) runs only the profile half: a login removed in Dew since isn't
-  brought back on every press. With the profile already in, the import window's SigmaOS row ("Import from Browser") brings the logins.
+  The store isn't merged twice (`SigmaOSImportService`'s marker: "Already imported"), and logins Dew has win. A login
+  import that has read every store it found sets `AppStateKey.sigmaOSLoginsMarker`; the import window's SigmaOS row
+  ("Import from Browser") brings the logins again on request.
   Checked on macOS 27.2 only; on 15 and 26 the first listing may raise macOS's "access data from other apps" prompt
   first (the old file panel relied on a pick there too).
 - `--ui-import-sigmaos=<Model.sqlite>`: the same, from a given store. This and the `--ui-import-sigmaos-cookies…` switches

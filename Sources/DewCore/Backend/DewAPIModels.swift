@@ -2,59 +2,11 @@ import Foundation
 
 public enum DewSignInMethod: String, Codable, Sendable {
   case email, apple, google
-  /// Signed in with a SigmaOS account (its session on this Mac, traded for a Dew one; Dew no longer offers it, but such
-  /// sessions are still valid); also a provider of an account linked to its SigmaOS account (`/v1/me`'s `providers`).
+  /// Signed in with SigmaOS in an early build (Dew no longer offers it, but such sessions are still valid); also listed
+  /// among an account's sign-ins once SigmaOS is linked to it (`/v1/me`'s `providers`).
   case sigmaOS = "sigmaos"
   /// "last signed in with Email / Apple / Google / SigmaOS".
   public var displayName: String { self == .sigmaOS ? "SigmaOS" : rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
-}
-
-/// `GET /v1/me/sigmaos`: whether the account's address has a SigmaOS account Dew could bring over, and what the
-/// offer shows about it.
-public struct SigmaOSAccountCheck: Codable, Sendable, Equatable {
-  /// When the SigmaOS account was last used: its last cloud session's time when SigmaOS says, else its last sign-in or
-  /// session. Never where (the device): Dew's server drops it.
-  public struct LastUsed: Codable, Sendable, Equatable {
-    /// Unix seconds.
-    public var at: Double
-
-    public init(at: Double) {
-      self.at = at
-    }
-  }
-
-  /// False when Dew's server has no SigmaOS export route set up (a development server): there's no cloud path then.
-  public var available: Bool
-  public var hasAccount: Bool
-  /// The server's trust flag: the SigmaOS account used SigmaOS's email link, which proves the address. Without it, its website
-  /// logins and site settings don't come over.
-  public var emailProven: Bool
-  public var lastUsed: LastUsed?
-
-  public init(available: Bool, hasAccount: Bool, emailProven: Bool = false, lastUsed: LastUsed? = nil) {
-    self.available = available
-    self.hasAccount = hasAccount
-    self.emailProven = emailProven
-    self.lastUsed = lastUsed
-  }
-}
-
-/// `POST /v1/me/import/sigmaos/cloud`.
-public struct SigmaOSCloudImport: Decodable, Sendable {
-  public struct Session: Decodable, Sendable {
-    /// Short-lived, no credentials needed.
-    public var url: URL
-    /// The session's `properties.time`.
-    public var time: Double
-  }
-
-  public var user: DewUser
-  /// Nil: SigmaOS never saved a cloud session for the account.
-  public var session: Session?
-  /// The server's trust flag (the SigmaOS account used SigmaOS's email link). Without it, the session's website logins
-  /// and site settings (permission grants, the default row) stay behind: someone else might have made that SigmaOS
-  /// account.
-  public var emailProven: Bool
 }
 
 /// The Dew account (`user` in sign-in answers and `GET /v1/me`).

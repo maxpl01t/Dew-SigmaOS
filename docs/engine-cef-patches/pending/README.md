@@ -1,43 +1,30 @@
 # Patches waiting for the release engine
 
 A patch here is on main but not yet in the release engine: every update is built with the official engine made for
-exactly the commit's top-level `docs/engine-cef-patches/*.patch`, so releases go out without it until the engine train
-builds one with it and its PR moves it up. The app must fall back when the patch's exports are missing.
+exactly the commit's top-level `docs/engine-cef-patches/*.patch`, so releases go out without it until the next official
+engine is built with it and that engine's change moves it up. The app must fall back when the patch's exports are
+missing.
 
 A patch here is either new or an **update** of a top-level patch. To change a shipped patch, put its new version here
-under exactly the top-level file's name (number and slug: `pending/0057-devtools-dock-in-page.patch`), rather than a
-new patch on top of it. The top-level file can't be edited on main: every update is built with the official engine
-recorded for exactly the top-level patches. The update is a whole patch, not a diff on the old version: it applies on
-its own where the old one did, after the top-level patches before it in name order (and the patches after it must
-still apply on it). The engine train builds it in place of the old version, never both, and its PR writes it over the
-top-level file. Until that PR lands, releases ship the old version, so the app must still work on it, as with any
-pending patch: a new or changed behaviour needs its own export (or a new version of one, `_v2`), and the app falls
-back when it is missing. A pending patch with a top-level patch's number under another name stops the engine train
-(alert): give an update the exact name, and a new patch a new number. Dev engines take an update the same way:
-`scripts/build-codec-cef.sh --pending NAME` builds it instead of the
-top-level version.
+under exactly the top-level file's name (number and slug: `pending/0057-devtools-dock-in-page.patch`), rather than a new
+patch on top of it. The top-level file can't be edited on main: every update is built with the official engine recorded
+for exactly the top-level patches. The update is a whole patch, not a diff on the old version: it applies on its own
+where the old one did, after the top-level patches before it in name order (and the patches after it must still apply on
+it). The next official engine is built with it in place of the old version, never both, and that engine's change writes
+it over the top-level file. Until that change lands, releases ship the old version, so the app must still work on it, as
+with any pending patch: a new or changed behaviour needs its own export (or a new version of one, `_v2`), and the app
+falls back when it is missing. A pending patch with a top-level patch's number under another name stops the official
+engine build: give an update the exact name, and a new patch a new number. Dev engines take an update the same way:
+`scripts/build-codec-cef.sh --pending NAME` builds it instead of the top-level version.
 
-Release tooling from before this rule refuses any pending patch named like a top-level one: its alert says to rename
-or remove the pending copy, and it stops the train for the whole pending set, new patches included, until that patch
-goes.
+Older release tooling refuses any pending patch named like a top-level one: it says to rename or remove the pending
+copy, and builds no official engine for the whole pending set, new patches included, until that patch goes.
 
-Waiting now:
+Waiting now: none. `0026-COVERAGE.md` stays here, which code links to.
 
-- `0079-extension-update-checks-without-usage-data.patch` (extension update checks carry no usage data). With `--dew-strip-extension-update-data`, which `DewEngineCore.mm` passes, a Web Store
-  extension's update check (`update.googleapis.com/service/update2/json`, `@updater: chromiumcrx`) keeps what the
-  server answers from (ids, versions, `prodversion`, `acceptformat`, `protocol`, `@os`/`arch`/`os.platform`/`os.arch`,
-  `updatecheck`, and `lang`, `cohort`, `installsource`, `ap`, `cached_items`, `dedup`, `ismachine`,
-  `updaterversion`, `os.deviceformfactor` and the random `requestid` / `sessionid`) and loses the roll-call and
-  active-day `ping`, `installdate`, `iid`, `installedby`, `enabled` / `disabled`, `hw`, `domainjoined` and
-  `os.version`; extensions send no event pings (install, update, uninstall, download metrics); the
-  older manifest check (`update2/crx`, extensions not installed yet) sends no `ping=` and no `installedby=`. Three
-  Chromium files (`chrome_update_client_config.cc`, `extension_downloader.cc`, `manifest_fetch_data.cc`), no other
-  patch touches them; the component updater (its own configurator) is unchanged. No export: a framework without the
-  patch ignores the switch and sends Chrome's checks, so nothing on the app side needs a fallback. Still to see:
-  a real extension update end to end on an engine with 0079 (the dev engine's checks got `noupdate`; the update offer
-  was seen on a stripped body sent by hand): the first engine-train build with it should see one succeed.
-
-`0026-COVERAGE.md` stays here, which code links to.
+On 2026-12-07: 0079 (extension update checks carry no usage data) and 0080, 0081 and 0082 (a Chromium PDF scrolled
+with a mouse wheel as smoothly as a WebKit one) moved to the top level, with the official 158 engine that holds them
+(`4C4C44BD-5555-3144-A1A1-7357F8CE2009`); their stories are in `../README.md`.
 
 On 2026-12-06: 0049's and 0053's updates (0049 comment only, 0053 one hunk header only) replaced their top-level
 patches, with the official 158 engine that holds them (`4C4C4418-5555-3144-A1DE-A3278867F0B0`); see `../README.md`.
@@ -103,7 +90,10 @@ holds them (`4C4C4482-5555-3144-A199-B203A2B6FFE2`); their stories are in `../RE
 (main frames at 60 Hz switched live, for High refresh rate; written for 158) went straight to the top level with the
 move to CEF 158 (see `../REFIT.md`).
 
-The 156 draft of `0026-native-form-signal.patch` that waited here is gone: the refitted patch is at the top level since the move to CEF 158, and the engine train would have taken a pending patch of the same name as an update of it. The 156 copy, built only into the measurement engine E26, is no longer kept in this tree; `0026-COVERAGE.md` stays here (the code links to it).
+The 156 draft of `0026-native-form-signal.patch` that waited here is gone: the refitted patch is at the top level since
+the move to CEF 158, and the official engine build would have taken a pending patch of the same name as an update of it.
+The 156 copy, built only into the measurement engine E26, is no longer kept in this tree; `0026-COVERAGE.md` stays here
+(the code links to it).
 
 Dew's side: the helper looks the export up in
 the renderer and turns the signal on while a page there runs the field scripts, sets `window.dew.nativeFormSignal = 1`
@@ -121,5 +111,5 @@ until the release engine switched to the official build.
 
 To ship a patch from here by hand: fit it to the tree with every top-level patch applied (they apply in name order; an
 update in place of its old version), move it to `docs/engine-cef-patches/` (an update over the old file), rebuild the
-release engine with `scripts/build-codec-cef.sh --official` on the publisher's Mac, swap the dist in, then land. A
+release engine with `scripts/build-codec-cef.sh --official`, swap the dist in, then land. A
 top-level patch on main that the release engine lacks stops publishing.

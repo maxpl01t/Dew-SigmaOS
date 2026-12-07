@@ -198,7 +198,7 @@ extension ImportSystem {
 
   // MARK: The SigmaOS account
 
-  /// The SigmaOS account has nothing here to count before the trade: only its passwords, which the helper counts (no
+  /// The SigmaOS account has nothing here to count before it comes over: only its passwords, which the helper counts (no
   /// Touch ID) when iCloud Keychain brought SigmaOS's here. Some: a Passwords row, ticked; none: no row.
   @discardableResult
   func scanSigmaOSAccount(_ flow: ImportFlow) -> Task<Void, Never> {
@@ -220,10 +220,9 @@ extension ImportSystem {
     return task
   }
 
-  /// The SigmaOS account's import of the ticked kinds: the trade first (Dew's server links the SigmaOS account, copies
-  /// its name and photo and hands over its last cloud session, read here), then the session's parts in one merge as
-  /// this Mac's SigmaOS (`importSigmaOS`), its logins, then the passwords. A trade that fails says why (Try again); one
-  /// with no saved session says the name and photo came.
+  /// The SigmaOS account's import of the ticked kinds: its last session first (`SigmaOSAccountSource.bringOver`), then
+  /// the session's parts in one merge as this Mac's SigmaOS (`importSigmaOS`), its logins, then the passwords. Bringing
+  /// it over that fails says why (Try again); one with no session says the source's own words.
   func importSigmaOSAccount(_ flow: ImportFlow, types: Set<ImportDataType>) {
     flow.stage = .importing
     flow.problem = nil
@@ -239,17 +238,19 @@ extension ImportSystem {
       guard let self else { return }
       var summary = BrowserImportSummary(browser: .sigmaOSAccount)
       flow.handle(.reading(order.first ?? .session))
-      let trade: SigmaOSTrade
+      let source = self.sigmaOSAccount
+      let session: SigmaOSCloudSnapshot?
       do {
-        guard let run = self.tradeSigmaOSAccount else { throw DewAPIError.notSignedIn }
-        trade = try await run()
+        guard let source else { throw SigmaOSAccountMissing() }
+        session = try await source.bringOver()
       } catch {
         guard flow.stage == .importing else {
           flow.progress = nil
           return
         }
         let cancelled = error is CancellationError
-        for type in order { summary.failures[type] = cancelled ? .cancelled : .unreadable(DewBackend.sigmaOSTradeMessage(error)) }
+        let reason = source?.message(for: error) ?? ""
+        for type in order { summary.failures[type] = cancelled ? .cancelled : .unreadable(reason) }
         await self.finished(summary, flow: flow, modalID: modalID)
         return
       }
@@ -257,11 +258,10 @@ extension ImportSystem {
         flow.progress = nil
         return
       }
-      guard let cloud = trade.session else {
+      guard let cloud = session else {
         flow.stage = .confirm
         flow.progress = nil
-        flow.problem = ImportProblem(kind: .nothingFound, kinds: [],
-                                     message: "Your name and photo came over. SigmaOS had no saved session to bring.")
+        flow.problem = ImportProblem(kind: .nothingFound, kinds: [], message: source?.nothingToBring ?? "")
         return
       }
       func stopped(_ type: ImportDataType) -> Bool {
@@ -293,8 +293,8 @@ extension ImportSystem {
           if summary.workspaces > 0 { replaceEmptyStarterWorkspace() }
           if parts.contains(.history) || parts.contains(.tags) { commands.prewarmLazySearch() }
         } catch {
-          // Logged, not shown: a merge's own error isn't for people (`ImportProblem` says it couldn't be read). Only the
-          // trade's refusal carries words to show.
+          // Logged, not shown: a merge's own error isn't for people (`ImportProblem` says it couldn't be read). Only
+          // bringing it over carries words to show.
           importLog.error("SigmaOS account import: merge failed (\(ImportLogSummary.errorCode(error), privacy: .public))")
           for type in merged { summary.failures[type] = .unreadable("") }
         }
@@ -308,7 +308,7 @@ extension ImportSystem {
         }
       }
 
-      // The sites' logins (only for a proven address: the trade dropped them otherwise).
+      // The sites' logins (only when its listing brings them: the session has none otherwise).
       if types.contains(.cookies), !stopped(.cookies) {
         flow.handle(.reading(.cookies))
         if let engine {
@@ -345,7 +345,7 @@ extension ImportSystem {
     }
   }
 
-  /// A SigmaOS cloud session's cookies into this profile's matching profiles: SigmaOS's shared store into the shared
+  /// A SigmaOS session's cookies into this profile's matching profiles: SigmaOS's shared store into the shared
   /// one, a separate-cookies workspace's into that workspace's (private workspaces have none).
   static func importCloudCookies(_ cloud: SigmaOSCloudSnapshot, library: BrowserLibrary,
                                  engine: any BrowserEngine) async -> SigmaOSCookieImporter.Summary {
@@ -362,7 +362,7 @@ extension ImportSystem {
     return await SigmaOSCookieImporter(engine: engine).run(records: records)
   }
 
-  /// The distinct sites with a cookie still good in a cloud session (the Logins row's count).
+  /// The distinct sites with a cookie still good in a SigmaOS session (the Logins row's count).
   static func signedInSites(_ cloud: SigmaOSCloudSnapshot, now: Date = Date()) -> Int {
     var sites = Set<String>()
     for cookie in cloud.cookies.values.joined() where cookie.expiresDate.map({ $0 > now }) ?? true {
@@ -371,3 +371,6 @@ extension ImportSystem {
     return sites.count
   }
 }
+
+/// No SigmaOS account source to bring one over (it went while the import started).
+private struct SigmaOSAccountMissing: Error {}

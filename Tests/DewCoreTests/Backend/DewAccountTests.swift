@@ -22,7 +22,7 @@ final class DewAccountTests: XCTestCase {
     defaults.removePersistentDomain(forName: suite)
   }
 
-  private func account(token: String? = nil, store: (any DewTokenStore)? = nil) -> DewAccount {
+  func account(token: String? = nil, store: (any DewTokenStore)? = nil) -> DewAccount {
     let api = DewAPIClient(config: DewTestConfig.config, transport: transport)
     let account = DewAccount(api: api, tokenStore: store ?? MemoryDewTokenStore(token: token), defaults: defaults)
     accounts.append(account)
@@ -30,7 +30,7 @@ final class DewAccountTests: XCTestCase {
   }
 
   /// The server's answers for one account: sign-ins give `token`, the check-in the user (and `head`).
-  private func serve(token: String = "dew_session", name: String = "Ann", isNew: Bool = false, head: [String: Any]? = nil,
+  func serve(token: String = "dew_session", name: String = "Ann", isNew: Bool = false, head: [String: Any]? = nil,
                      userFields: [String: Any] = [:]) {
     let user = DewTestConfig.user(email: "ann@x.com", name: name).merging(userFields) { $1 }
     let signIn: [String: Any] = ["token": token, "user": user, "isNew": isNew]
@@ -274,16 +274,6 @@ final class DewAccountTests: XCTestCase {
     XCTAssertEqual(transport.requests("PATCH", "/v1/me").count, before + 1)
     XCTAssertEqual(transport.requests("PATCH", "/v1/me").last?.jsonBody as? [String: String], ["name": mascot],
                    "Skip names the account after its mascot")
-    XCTAssertEqual(b.profile?.name, mascot)
-
-    // A check-in that started before the save blanks the name here; a SigmaOS import with no name to bring puts the
-    // mascot's back rather than leave the account nameless.
-    transport.set("GET", "/v1/me", .json(DewTestConfig.me(user: DewTestConfig.user(email: "ann@x.com", name: ""))))
-    await b.checkIn()
-    XCTAssertEqual(b.profile?.name, "")
-    transport.set("POST", "/v1/me/import/sigmaos", .json(["user": DewTestConfig.user(email: "ann@x.com", name: "", imported: true)]))
-    try? await b.importSigmaOSProfile(SigmaOSSession(token: "sigmaos-token"))
-    XCTAssertEqual(transport.requests("PATCH", "/v1/me").suffix(2).map { $0.jsonBody as? [String: String] }, [["name": ""], ["name": mascot]])
     XCTAssertEqual(b.profile?.name, mascot)
   }
 
@@ -619,39 +609,6 @@ final class DewAccountTests: XCTestCase {
       XCTFail("signed out")
     } catch {}
     XCTAssertEqual(transport.requests("PATCH", "/v1/me").count, 1)
-  }
-
-  func testBringingOverTheSigmaOSProfile() async throws {
-    serve(name: "")
-    transport.set("POST", "/v1/me/import/sigmaos", .json(["user": DewTestConfig.user(email: "ann@x.com", name: "Ann SigmaOS", picture: "https://p.example/a.png", imported: true)]))
-    let a = account(token: "dew_t")
-    await a.checkIn()
-    try await a.importSigmaOSProfile(SigmaOSSession(token: "sigmaos-token"))
-    XCTAssertEqual(transport.requests("POST", "/v1/me/import/sigmaos").first?.jsonBody as? [String: String], ["sigmaosToken": "dew-token"])
-    XCTAssertEqual(transport.requests("POST", "/v1/me/import/sigmaos").first?.value(forHTTPHeaderField: "Authorization"), "Bearer dew_t")
-    XCTAssertEqual(a.profile?.name, "Ann SigmaOS")
-    XCTAssertEqual(a.profile?.profileURL?.absoluteString, "https://p.example/a.png")
-    XCTAssertTrue(a.profile?.importedFromSigmaOS == true)
-    XCTAssertTrue(transport.requests("PATCH", "/v1/me").isEmpty, "a real name (or none) is left to the server")
-
-    // Named after its mascot (Skip): cleared first, so the server brings the SigmaOS name over.
-    let mascot = MemberMascot.name(MemberMascot.key(for: "u_1"))
-    serve(name: mascot)
-    transport.set("PATCH", "/v1/me", .json(["user": DewTestConfig.user(email: "ann@x.com", name: "")]))
-    let b = account(token: "dew_t")
-    await b.checkIn()
-    XCTAssertEqual(b.profile?.name, mascot)
-    try await b.importSigmaOSProfile(SigmaOSSession(token: "sigmaos-token"))
-    XCTAssertEqual(transport.requests("PATCH", "/v1/me").first?.jsonBody as? [String: String], ["name": ""])
-    XCTAssertEqual(b.profile?.name, "Ann SigmaOS")
-
-    transport.set("POST", "/v1/me/import/sigmaos", .json(["error": ["code": "email_mismatch", "message": "That SigmaOS account is eve@x.com."]], status: 409))
-    do {
-      try await a.importSigmaOSProfile(SigmaOSSession(token: "eve"))
-      XCTFail("expected a mismatch")
-    } catch {
-      XCTAssertEqual(DewAccount.message(error), "That SigmaOS account is eve@x.com.")
-    }
   }
 
   func testLogOutEndsTheSessionOnTheServerAndKeepsNothing() async {

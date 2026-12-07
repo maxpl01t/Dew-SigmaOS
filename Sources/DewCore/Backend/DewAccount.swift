@@ -1,8 +1,7 @@
 import Foundation
 import Observation
 
-/// The Dew account: sign-in with an emailed code or link, Apple or Google; the hourly check-in; log out; and bringing a
-/// SigmaOS profile over.
+/// The Dew account: sign-in with an emailed code or link, Apple or Google; the hourly check-in; and log out.
 ///
 /// Signing in or out never deletes workspaces and pages, and each account's are its own: a session runs only on its own
 /// account's data (`accountData`; a session for another account opens in a launch of its own). The session token is
@@ -109,10 +108,10 @@ public final class DewAccount {
   public private(set) var isSubmittingCode = false
   /// "Send a new code" worked.
   public private(set) var codeResent = false
-  /// Skip's save of the mascot's name, while it goes: the SigmaOS import waits for it (`importSigmaOSProfile`).
+  /// Skip's save of the mascot's name, while it goes: whatever names the account next waits for it.
   @ObservationIgnored private(set) var mascotNameSave: Task<Void, Never>?
-  /// The session in which Skip gave the account its mascot's name (`importingFromSigmaOS`).
-  @ObservationIgnored private var mascotNamedSession: String?
+  /// The session in which Skip gave the account its mascot's name.
+  @ObservationIgnored private(set) var mascotNamedSession: String?
   /// The name typed on "How should we call you?" is being saved (the step stays `.askForName` meanwhile).
   public private(set) var isSavingName = false
   /// Why the name couldn't be saved, under the name field: the step stays, so it can be tried again or skipped.
@@ -520,49 +519,6 @@ public final class DewAccount {
     if var p = profile, token == self.token { apply(user, to: &p); profile = p; persistProfile() }
   }
 
-  /// "Bring over your SigmaOS profile": the installed SigmaOS's sign-in proves the SigmaOS account to the server, which
-  /// copies its name and picture to this account when the emails match.
-  public func importSigmaOSProfile(_ session: SigmaOSSession) async throws {
-    guard let token else { throw DewAPIError.notSignedIn }
-    _ = try await importingFromSigmaOS(token: token, user: \.self) { [api] in try await api.importSigmaOS(sigmaOSToken: session.token, token: token) }
-      adopt: { [weak self] user in self?.applyUser(user, token: token) }
-  }
-
-  /// A SigmaOS import (the installed app's or the cloud's): the server keeps a name the account already has, so a name
-  /// that is only the mascot's (Skip) is cleared first and the SigmaOS name takes its place; with none to bring, or a
-  /// refusal, the mascot's comes back. In the session that skipped, a blank name counts as the mascot's too: a check-in
-  /// that started before Skip's save may have left it blank here while the server has it. Every step uses `token`, the
-  /// session it started in. `adopt` takes the import's user (the caller's own rules for whose data it is).
-  func importingFromSigmaOS<T>(token: String, user: KeyPath<T, DewUser>, _ run: () async throws -> T,
-                          adopt: (DewUser) -> Void) async throws -> T {
-    await mascotNameSave?.value
-    let mascot = mascotName
-    let name = profile?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    // An account that was simply nameless, or named by its owner, is left as it is.
-    let placeholder = name == mascot || (name.isEmpty && mascotNamedSession == token)
-    // Best effort: the import goes on without it (the account keeps the name it has, as before).
-    if placeholder, let user = try? await api.updateProfile(name: "", token: token) { applyUser(user, token: token) }
-    let result: T
-    do {
-      result = try await run()
-    } catch {
-      if placeholder { await restoreMascotName(mascot, token: token) }
-      throw error
-    }
-    adopt(result[keyPath: user])
-    if placeholder, result[keyPath: user].name.trimmingCharacters(in: .whitespaces).isEmpty { await restoreMascotName(mascot, token: token) }
-    return result
-  }
-
-  private func restoreMascotName(_ name: String, token: String) async {
-    guard token == self.token, let user = try? await api.updateProfile(name: name, token: token) else { return }
-    applyUser(user, token: token)
-  }
-
-  private func applyUser(_ user: DewUser, token: String) {
-    if var p = profile, token == self.token { apply(user, to: &p); profile = p; persistProfile() }
-  }
-
   // MARK: Dew Agent
 
   /// Signed in: allowed (the server keeps the daily budget and says when it's spent).
@@ -762,7 +718,12 @@ public final class DewAccount {
     p.flags = user.flags ?? []
   }
 
-  /// The account as an import left it (`POST /v1/me/import/sigmaos/cloud`).
+  /// The account as the server answered for `token`'s session, kept here (nothing when another session took over).
+  func applyUser(_ user: DewUser, token: String) {
+    if var p = profile, token == self.token { apply(user, to: &p); profile = p; persistProfile() }
+  }
+
+  /// The account as the server answered after bringing data over, for the same account (or one not known yet).
   func adoptImported(_ user: DewUser) {
     if var p = profile, p.userID == nil || p.userID == user.id { apply(user, to: &p); profile = p; persistProfile() }
   }

@@ -12,7 +12,7 @@
 #         (scripts/bootstrap-cef.sh --stock). A dev build repoints ThirdParty/cef/current at its dist.
 #   (The 156 set, --branch 8078, the release engine before the move to 158, is no longer in this tree, nor this
 #   script's 8078 mode. The 154 set, --branch 8037, was removed on 2026-11-11.)
-#   The publisher's release engine follows scripts/bootstrap-cef.sh's CEF_VERSION and docs/engine-cef-patches/*.patch.
+#   The official release engine follows scripts/bootstrap-cef.sh's CEF_VERSION and docs/engine-cef-patches/*.patch.
 #
 # --official: the same Chromium, codecs and patches built the way Chrome releases are (is_official_build=true: PGO with
 #   the branch's Chrome profile, ThinLTO, symbol_level=1), in its own out dir (out/Official_GN_arm64) and dist
@@ -33,9 +33,9 @@
 # included (scripts/engine-source-inputs.py, 31–34 s): SOURCE-INPUTS.sha256 in the dist, DewSourceInputsSHA256.
 # Packaging an already-built official tree takes about 75 s in all (M4 Pro, 2026-10-30).
 # --pending NAME (repeatable, 8127 only): also builds docs/engine-cef-patches/pending/NAME.patch, in name order with the
-#   rest, as the engine train's move would leave the list. A pending patch with exactly a top-level patch's name is an
+#   rest, as moving it to the top level would leave the list. A pending patch with exactly a top-level patch's name is an
 #   update of it: it takes that patch's place, and the old version isn't applied. One with a top-level patch's number
-#   under another name is refused, as the train refuses it.
+#   under another name is refused, as the official engine build refuses it.
 # CEF_BUILD_JOBS=N limits the build to N parallel jobs (autoninja -j N), e.g. 10 to keep a Mac in use responsive.
 # CEF_SOURCE_BUILD_DIR=DIR builds from another tree than the branch's.
 set -euo pipefail

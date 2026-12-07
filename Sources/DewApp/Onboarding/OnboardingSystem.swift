@@ -217,7 +217,7 @@ final class OnboardingSystem {
     onFinished = { [weak app, weak self] in
       guard let app else { return }
       // SigmaOS was on setup's import step: they had the choice there, so "Bring over your SigmaOS data?" for this Mac's
-      // SigmaOS doesn't follow setup, whatever they picked. Its cloud session's offer still can.
+      // SigmaOS doesn't follow setup, whatever they picked.
       if self?.listedSigmaOS == true { SigmaOSOffer.markListedInSetup(defaults: app.defaults) }
       // Done another way (a returning account) while Sync's ask was up: it ends with setup.
       app.services.setupAsksSignIn = false
@@ -469,11 +469,11 @@ final class OnboardingSystem {
     }
   }
 
-  /// Dew's server answered the SigmaOS account check (`DewBackend.checkSigmaOSAccount`) with an account to bring over.
+  /// A SigmaOS account to bring over was found (`ImportSystem.sigmaOSAccount`'s listing).
   /// Before the import page is readied, `prepareImportIfNeeded` lists its row (picked when it's first); after, the row
   /// slides in without taking the pick from the browser the page already chose, unless that was this Mac's SigmaOS and
   /// the account's row takes its place (`SigmaOSSources`).
-  func sigmaOSAccountChecked() {
+  func sigmaOSAccountFound() {
     guard importPrepared, let importer, let flow = importFlow, flow.stage != .importing else { return }
     withAppAnimation(.easeInOut(duration: 0.25)) { importer.refreshBrowsers(flow) }
     if let picked = flow.browser, !flow.browsers.contains(where: { $0.browser == picked }),

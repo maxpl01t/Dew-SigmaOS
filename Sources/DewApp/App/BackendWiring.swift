@@ -175,15 +175,15 @@ extension AppDelegate {
     backend.toast = { [weak app] title, subtitle, icon, negative in
       app?.activeApp.toasts.post(Toast(title: title, text: subtitle ?? "", icon: icon, iconColorRole: negative ? .failure : .accent))
     }
+    // Signed out: a report or answer waiting for Try again goes with the account (its toast, words and copies).
+    backend.reports.onCleared = { ReportRetry.forgetAll() }
     // A report changed for the person (a status, the Dew team's answer): one toast per change (`ReportsStore`).
     backend.reports.onNotice = { [weak backend] report in
       backend?.toast?(ReportsStore.noticeTitle(report, currentBuild: AppVersion.build()), "Open it in Help › Your reports.", "tray.full.fill", false)
     }
     // Automated runs never look at the installed SigmaOS (tests say whether it's there).
-    if Self.isAutomatedRun {
-      backend.sigmaOSInstalled = { false }
-      backend.readSigmaOSSession = { nil }
-    }
+    if Self.isAutomatedRun { backend.sigmaOSInstalled = { false } }
+    AppExtras.sigmaOSAccount?.backendInstalled(backend, automated: Self.isAutomatedRun)
     // Dev copies and test runs don't offer it: it would copy the Mac's real SigmaOS data into their profile.
     backend.offersSigmaOSData = options.offersSigmaOSData
     backend.sigmaOSDataImported = { [weak app] in app?.hasImportedSigmaOSData ?? false }
@@ -233,16 +233,7 @@ extension AppDelegate {
       if afterSignIn, let app { AppExtras.backendWiring?.signedIn(app) }
       app?.reconcileAccountOnboarding()
       app?.offerSigmaOSDataIfNeeded()
-      backend?.forgetKeptSigmaOSAccountChecks()
-      // Only while setup's import step can still list it: whether the address has a SigmaOS account to bring over, and
-      // when it was last used; nothing more until "Bring it over" (`DewBackend.checkSigmaOSAccount`). A Mac past setup
-      // never asks: the account's cloud session comes over only there.
-      if app?.onboarding?.model.listsSigmaOSAccount == true {
-        Task { @MainActor [weak app, weak backend] in
-          guard await backend?.checkSigmaOSAccount() == true else { return }
-          app?.onboarding?.sigmaOSAccountChecked()
-        }
-      }
+      if let app, let backend { AppExtras.sigmaOSAccount?.accountRefreshed(backend, app: app) }
       // Classic sidebar's switch: the account's flag, as the server says now.
       if let app, let profile = backend?.account.profile { AppDelegate.showClassicSidebar(profile.has(.classicSidebar), app: app) }
       // Developer mode's switch: the account's flag, as the server says now (a dev build has it anyway).

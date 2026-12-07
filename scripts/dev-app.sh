@@ -44,17 +44,18 @@
 #                  out (the server has no demo account), so signing in makes a real account on that server: "Continue
 #                  with Google" through it, for one. Never production: api.dewbrowser.com is refused, and so are the
 #                  hosts in Private/scripts/dev-app-production-hosts when the checkout has it.
-#   --try          the copy to hand someone trying a change: the app as people get it, on the dev server (real Dew Agent),
-#                  in front (`--foreground`), signed in to a throwaway account of its own there and past the welcome,
-#                  sign-in and setup, with tips and hints on and Classic sidebar off as a new account has them. Not a tool
-#                  launch (no --skip-onboarding): setup is skipped by the account's onboarding.json, as for the demo
-#                  account. The account (dew-try+<time>@example.com, named "Dew Tester", setup finished) is made at the
-#                  first start the way the server's evals make theirs (a sign-in code from
-#                  the dev deployment's outbox through the Convex CLI) and kept in build/dev-app/<name>/try-account.json;
-#                  `stop --purge` deletes it on the server. A Log out in the copy ends its session: the next start
-#                  signs in to the same account again. Instance `try` unless --name. With --app,
-#                  another worktree's build (`--try --app <worktree>/build/DerivedData/Build/Products/Debug/Dew.app`);
-#                  a second build open at the same time needs its own --name (each instance has its own account).
+#   --try          (Dew's own build only: it needs server/) the copy to hand someone trying a change: the app as people
+#                  get it, on the dev server (real Dew Agent), in front (`--foreground`), signed in to a throwaway
+#                  account of its own there and past the welcome, sign-in and setup, with tips and hints on and Classic
+#                  sidebar off as a new account has them. Not a tool launch (no --skip-onboarding): setup is skipped by
+#                  the account's onboarding.json, as for the demo account. The account (dew-try+<time>@example.com,
+#                  named "Dew Tester", setup finished) is made at the first start the way the server's evals make theirs
+#                  (a sign-in code from the dev deployment's outbox through the Convex CLI) and kept in
+#                  build/dev-app/<name>/try-account.json; `stop --purge` deletes it on the server. A Log out in the copy
+#                  ends its session: the next start signs in to the same account again. Instance `try` unless --name.
+#                  With --app, another worktree's build (`--try --app
+#                  <worktree>/build/DerivedData/Build/Products/Debug/Dew.app`); a second build open at the same time
+#                  needs its own --name (each instance has its own account).
 #   --billing FIXTURE  billing on for the demo account, as one of the mock's fixtures (Private/scripts/mock-dew/billing.mjs;
 #                  a checkout without Private/ has no billing and refuses it):
 #                  free, free-ceiling, pro, pro-low, max, out, cancelling, max-to-pro. Plan & usage, the credit prompts and a test checkout page
@@ -142,7 +143,7 @@ if (( try )); then
   backend=dev foreground=1
 fi
 if [[ "$backend" == dev ]]; then
-  [[ -d "$ROOT/server" ]] || { print -u2 -r -- "--try and --backend dev need server/ (Dew's dev deployment, docs/public-repo.md), which this checkout doesn't have: give --backend URL"; exit 2 }
+  [[ -d "$ROOT/server" ]] || { print -u2 -r -- "--try and --backend dev need Dew's own build (its server/ folder, docs/public-repo.md), which this checkout doesn't have: leave them out for the mock, or give --backend URL"; exit 2 }
   deployment="$(sed -n 's/^CONVEX_DEPLOYMENT=dev:\([a-z0-9-]*\).*/\1/p' "$ROOT/server/.env.local" 2>/dev/null)"
   [[ -n "$deployment" ]] || { print -u2 -r -- "--backend dev: no dev deployment in server/.env.local (CONVEX_DEPLOYMENT=dev:<name>)"; exit 2 }
   backend="https://$deployment.convex.site"

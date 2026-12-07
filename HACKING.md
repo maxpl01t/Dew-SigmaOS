@@ -45,7 +45,8 @@ toolbar, downloads, passkeys and more), in `docs/engine-cef-patches/`. `make boo
   its patch is made public, and until it is, the pin stays on the engine before it. So the pinned engine can be a little
   behind the app, but never ahead of the patches you can read here. While `Config/public-engine` pins nothing, or pins
   an engine for another CEF version than `scripts/bootstrap-cef.sh` builds with, bootstrap says so and takes CEF's own
-  build instead.
+  build instead. No engine is published yet: `Config/public-engine` is empty, so today the default is CEF's own build
+  (next).
 - **CEF's own build:** `DEW_ENGINE=stock make bootstrap` (or `scripts/bootstrap-cef.sh --engine stock`) downloads CEF
   as its project publishes it, from CEF's download server, without Dew's patches. The app still runs, and Dew turns off
   or works around what a missing patch provides, but some features won't work or behave differently, and one is a

@@ -317,7 +317,7 @@ extension UISuites {
     // pop-up window, however it's opened (⌥⌘I, ⌥⌘J, right-click › Inspect), so the small card keeps its page and the
     // profile's Dock side stays the pages'. It closes with the pop-up, and stays with its page when the sign-in gives that
     // page to the page it started from (`moveSignInPage`), which docks from its next open. It's the person's: `dew` and
-    // `dew cdp` see none of it. Without the update (the release engine until the engine train takes it) it's skipped:
+    // `dew cdp` see none of it. Without the update (the release engine until an official engine holds it) it's skipped:
     // the keys find no page there, as before (unit `KeyEventPipelineTests`).
     s.test("devtools dock: ⌥⌘I, ⌥⌘J and Inspect open a sign-in pop-up's DevTools in a window of its own, closed with it; agents don't see it",
            timeout: 150, requires: [.shellDriver, .fixtures, .realEngine]) { [self] ctx in

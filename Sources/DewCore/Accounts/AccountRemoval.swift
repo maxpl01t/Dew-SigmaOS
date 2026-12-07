@@ -66,7 +66,7 @@ extension AccountDataFolders {
 }
 
 /// The question before Remove from this Mac. Remove deletes this Mac's copy of an encrypted account's sync key after
-/// the question's warning; iCloud Keychain's copy is never deleted (it's on
+/// the question's warning (warn, then delete); iCloud Keychain's copy is never deleted (it's on
 /// the person's other devices).
 public enum RemoveFromMac {
   public static let title = "Remove from this Mac?"

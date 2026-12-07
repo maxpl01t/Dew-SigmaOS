@@ -7,9 +7,8 @@ import Foundation
 /// (`setupListedDefaultsKey`). A returning account whose setup skipped that step (finished on another Mac, or skipped
 /// whole) never had it, so it's still offered.
 /// Only for SigmaOS on this Mac: its workspaces, pages, history, site settings and website logins there
-/// (`SigmaOSImportService`, the cookie import), and the SigmaOS account's name and photo (`POST /v1/me/import/sigmaos`).
-/// A SigmaOS account's cloud session comes over only in setup's import step (`ImportBrowser.sigmaOSAccount`): neither
-/// this offer nor Settings › Account has it.
+/// (`SigmaOSImportService`, the cookie import), and in Dew's own build the account's half
+/// (`DewCoreExtras.bringOverSigmaOSProfile`).
 @MainActor
 public enum SigmaOSOffer {
   /// Set once the offer was shown on this profile (whatever the answer), in the open account's settings.
@@ -17,10 +16,6 @@ public enum SigmaOSOffer {
   /// Set when setup's import step listed SigmaOS on this Mac, whatever was picked there, in the open account's settings.
   /// The offer of this Mac's data isn't made then.
   public static let setupListedDefaultsKey = "sigmaOSOffer.setupListed"
-  /// Dew's server's answers an earlier version kept, which may name a device: removed
-  /// (`DewBackend.forgetKeptSigmaOSAccountChecks`).
-  public static let oldAccountsDefaultsKey = "sigmaOSOffer.accounts"
-
   public static let title = "Bring over your SigmaOS data?"
 
   /// The offer's and Settings › Account's message. `hasPasswords`: the keychain helper counted at least one SigmaOS
@@ -51,14 +46,12 @@ public enum SigmaOSOffer {
     return items.count == 1 ? last : items.dropLast().joined(separator: ", ") + " and " + last
   }
 
-  /// Something of SigmaOS on this Mac hasn't come over: its data into this profile, or its profile into this account
-  /// (only while signed in; the server brings it only when the addresses match). Without SigmaOS here, nothing: a
-  /// SigmaOS account's cloud session comes over only in setup.
+  /// Something of SigmaOS on this Mac hasn't come over: its data into this profile, or the account's half
+  /// (`DewCoreExtras.sigmaOSProfileWanted`). Without SigmaOS here, nothing.
   public static func hasSomethingToBringOver(_ backend: DewBackend) -> Bool {
     guard backend.offersSigmaOSData, backend.sigmaOSInstalled() else { return false }
     if !backend.sigmaOSDataImported() { return true }
-    guard backend.account.isSignedIn, let profile = backend.account.profile else { return false }
-    return !profile.importedFromSigmaOS
+    return DewExtras.core?.sigmaOSProfileWanted(backend) == true
   }
 
   /// Whether to offer now. The app adds what only it knows: that setup is over and no other modal is up.
@@ -80,26 +73,28 @@ public enum SigmaOSOffer {
     let account = backend.account
     guard account.isSignedIn, account.profile != nil, account.signInStep == .idle else { return false }
     guard !defaults.bool(forKey: shownDefaultsKey) else { return false }
-    // An account linked to its SigmaOS account (signed in with SigmaOS in an early build, or brought over before) was already using Dew or
-    // chose what to bring: never asked again, on any Mac. Settings › Account still has the row.
+    // An account with SigmaOS among its sign-ins was already using Dew or chose what to bring: never asked again, on
+    // any Mac. Settings › Account still has the row.
     return account.profile?.providers.contains(.sigmaOS) != true
   }
 }
 
-/// The trade's result (`DewBackend.tradeSigmaOSAccount`): the name and photo are in, the account is linked.
-public struct SigmaOSTrade: Sendable {
-  /// The SigmaOS account's last cloud session, read; nil when SigmaOS kept none.
-  public var session: SigmaOSCloudSnapshot?
-  public var emailProven: Bool
+/// A SigmaOS account setup's import step can list as its own source (`ImportBrowser.sigmaOSAccount`). Only Dew's own
+/// build finds one.
+public struct SigmaOSAccountListing: Equatable, Sendable {
+  /// When the account was last used (nil: not known).
+  public var lastUsed: Date?
+  /// Its website logins and site settings can come over too.
+  public var bringsLogins: Bool
 
-  public init(session: SigmaOSCloudSnapshot?, emailProven: Bool) {
-    self.session = session
-    self.emailProven = emailProven
+  public init(lastUsed: Date?, bringsLogins: Bool) {
+    self.lastUsed = lastUsed
+    self.bringsLogins = bringsLogins
   }
 }
 
 /// Which SigmaOS rows setup's "Bring it all over" lists: this Mac's SigmaOS (`ImportBrowser.sigmaOS`), the SigmaOS
-/// account found on Dew's server (`ImportBrowser.sigmaOSAccount`), or both, newer first. Most SigmaOS users last used it
+/// account (`ImportBrowser.sigmaOSAccount`), or both, newer first. Most SigmaOS users last used it
 /// on this Mac and see one row. A Mac where SigmaOS was barely used also gets the account: its store is missing (the
 /// local row goes), or the account was used more than a day after the store last changed. A store whose date can't be
 /// read, or an account without a last use, lists both, this Mac's first.
@@ -116,16 +111,11 @@ public enum SigmaOSSources {
 
   /// `localListed`: this Mac's SigmaOS is on the list (`ImportSystem.listsSigmaOS`). `localStore`: its store is there.
   /// `localChanged`: the store's (or its write-ahead log's) file date, nil when it couldn't be read.
-  public static func listing(check: SigmaOSAccountCheck?, localListed: Bool, localStore: Bool, localChanged: Date?) -> Listing {
-    guard let check, check.available, check.hasAccount else { return Listing(local: localListed, account: false, accountFirst: false) }
+  public static func listing(account: SigmaOSAccountListing?, localListed: Bool, localStore: Bool, localChanged: Date?) -> Listing {
+    guard let account else { return Listing(local: localListed, account: false, accountFirst: false) }
     guard localListed, localStore else { return Listing(local: false, account: true, accountFirst: true) }
-    guard let changed = localChanged, let used = check.lastUsedDate else { return Listing(local: true, account: true, accountFirst: false) }
+    guard let changed = localChanged, let used = account.lastUsed else { return Listing(local: true, account: true, accountFirst: false) }
     let newer = used.timeIntervalSince(changed) > newerBy
     return Listing(local: true, account: newer, accountFirst: newer)
   }
-}
-
-extension SigmaOSAccountCheck {
-  /// When the SigmaOS account was last used (nil: the server doesn't know).
-  public var lastUsedDate: Date? { lastUsed.map { Date(timeIntervalSince1970: $0.at) } }
 }

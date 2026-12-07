@@ -250,7 +250,7 @@ public final class BrowserLibrary {
     id == Workspace.externalLinksID ? legacyExternalLinksPrivateID ?? Workspace.quickWorkspaceId : id
   }
   /// Threads that were working or waiting on the person when Dew last quit, as saved (their transcripts say whether Dew
-  /// saved them on its way out): told to analytics once the app has started (`dew_agent_run_interrupted`), then emptied.
+  /// saved them on its way out): told to usage stats once the app has started, then emptied.
   public var interruptedAtLoad: [AgentThread] = []
   /// Threads whose cut run the launch couldn't recover (`unsettleInterruptedAgentThreads`): they keep its run id for the
   /// next launch, and a new run in one takes a fresh id.

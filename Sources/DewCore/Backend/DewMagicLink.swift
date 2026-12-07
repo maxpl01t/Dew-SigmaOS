@@ -29,15 +29,8 @@ public struct DewMagicLink: Equatable, Sendable {
   }
 }
 
-/// The session of the SigmaOS installed on this Mac (its sandbox preferences' `authToken`), for "Bring over your SigmaOS profile" (the SigmaOS token proves the SigmaOS account to
-/// Dew's server). Read only when the user asks: macOS may ask for permission to access another app's data. Never logged.
-public struct SigmaOSSession: Equatable, Sendable {
-  public var token: String
-
-  public init(token: String) {
-    self.token = token
-  }
-
+/// The SigmaOS installed on this Mac: where its sandbox keeps its preferences. Nothing in them is read here.
+public enum SigmaOSApp {
   /// Release, then debug bundle.
   public static let bundleIDs = ["com.sigmaos.sigmaos.macos", "com.SigmaOS.SigmaOS"]
 
@@ -48,32 +41,5 @@ public struct SigmaOSSession: Equatable, Sendable {
 
   public static func preferencesURL(bundleID: String, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
     home.appendingPathComponent("Library/Containers/\(bundleID)/Data/Library/Preferences/\(bundleID).plist")
-  }
-
-  /// The first SigmaOS preferences file with a token, or nil.
-  public static func read(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> SigmaOSSession? {
-    for id in bundleIDs {
-      let url = preferencesURL(bundleID: id, home: home)
-      guard let data = try? Data(contentsOf: url),
-            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-            let session = parse(plist) else { continue }
-      return session
-    }
-    return nil
-  }
-
-  /// `authToken`: a plain string, or a JSON-encoded `Data` blob (SigmaOS's `@UserDefaultsBacked`).
-  public static func parse(_ plist: [String: Any]) -> SigmaOSSession? {
-    guard let token = string(plist["authToken"]), !token.isEmpty else { return nil }
-    return SigmaOSSession(token: token)
-  }
-
-  static func string(_ value: Any?) -> String? {
-    if let s = value as? String { return s }
-    if let d = value as? Data {
-      if let s = try? JSONDecoder().decode(String.self, from: d) { return s }
-      return String(data: d, encoding: .utf8)
-    }
-    return nil
   }
 }

@@ -4,7 +4,8 @@ import DewCore
 
 /// "Bring over your SigmaOS data?" (`SigmaOSOffer`): once per profile, right after the account is in (setup finished,
 /// `OnboardingSystem`'s end, or a returning account's sign-in that skips it) when no other modal is up, and only for
-/// SigmaOS on this Mac. A SigmaOS account found by Dew's server is never asked about: only setup's import page lists it.
+/// SigmaOS on this Mac. A SigmaOS account (`ImportBrowser.sigmaOSAccount`) is never asked about: only setup's import
+/// page lists it.
 extension AppState {
   /// Setup's end: once the window stands at its frame and the tour after setup is over (finished, skipped or given up),
   /// or then with no tour (Tips off). The tour starts in the same turn as this is called back

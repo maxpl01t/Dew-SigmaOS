@@ -1795,131 +1795,8 @@ extension DewAccountSuites {
       importer.dismiss()
     }
 
-    s.test("setup: a SigmaOS account found on Dew's server slides in while the page shows (not picked), before this Mac's older SigmaOS, says where it comes from, reads nothing here; Bring it over trades, says why it failed (Try again), then its workspaces, tags, logins and history come over",
-           requires: [.fixtures, .shellDriver, .foreground]) { ctx in
-      let (_, w) = try await ctx.shell()
-      let app = try ctx.unwrap(E2EDew.app, "app")
-      let importer = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.importer, "importer")
-      let restore = SetupRestore(app: app)
-      let setup = try Self.makeSetup(app, dock: RecordingDock(), keychain: E2EScriptedKeychain(answers: []), ctx)
-      setup.allowsDockChange = false
-      // This Mac's SigmaOS, barely used: its store last changed two days before the account's last use.
-      let lastUsed = Date().addingTimeInterval(-3 * 24 * 60 * 60)
-      let data = importer.locator.homeDirectory.appendingPathComponent("Library/Containers/\(SigmaOSStoreLocator.releaseBundleID)/Data")
-      let folder = data.appendingPathComponent("Library/Application Support/SigmaOS")
-      let hadSigmaOS = FileManager.default.fileExists(atPath: data.path)
-      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-      let store = folder.appendingPathComponent("Model.sqlite")
-      try Data().write(to: store)
-      try FileManager.default.setAttributes([.modificationDate: lastUsed.addingTimeInterval(-2 * 24 * 60 * 60)], ofItemAtPath: store.path)
-      try? FileManager.default.removeItem(at: URL(fileURLWithPath: store.path + "-wal"))
-      let check = SigmaOSAccountCheck(available: true, hasAccount: true, emailProven: true,
-                                      lastUsed: .init(at: lastUsed.timeIntervalSince1970))
-      // Dew's server hasn't answered when the page shows (`DewBackend.checkSigmaOSAccount`).
-      var answer: SigmaOSAccountCheck?
-      let work = UUID(), tag = UUID()
-      let snapshot = SigmaOSSnapshot(sourceStoreUUID: "E2E-SIGMAOS-ACCOUNT", currentWorkspaceID: work, workspaces: [
-        SigmaOSWorkspace(id: work, title: "Dew E2E Cloud", icon: "☁️", tabs: [
-          SigmaOSTab(id: UUID(), url: "https://example.com/cloud-pinned", title: "Pinned", pinned: true, pinnedURL: "https://example.com/cloud-pinned"),
-          SigmaOSTab(id: UUID(), url: "https://example.com/cloud", title: "Cloud"),
-        ]),
-      ], history: [
-        SigmaOSHistoryItem(url: "https://example.com/cloud", visitCount: 1, lastVisitTime: Date(), visits: [SigmaOSVisit(time: Date(), title: "Cloud")],
-                           tagIDs: [tag]),
-      ], tags: [SigmaOSTag(id: tag, name: "Dew E2E cloud tag", color: "green")])
-      let cookie = CookieRecord(domain: ".cloud-account.example", name: "kept", path: "/", value: "1", isSecure: true,
-                                expiresDate: Date().addingTimeInterval(86_400))
-      var trades = 0
-      var failNext = true
-      let saved = (importer.sigmaOSAccount, importer.tradeSigmaOSAccount, importer.countSigmaOSPasswords, importer.readSigmaOS)
-      let readLocal = SetupSigmaOSReads()
-      ctx.onCleanup {
-        app.onboarding = nil
-        (importer.sigmaOSAccount, importer.tradeSigmaOSAccount, importer.countSigmaOSPasswords, importer.readSigmaOS) = saved
-        if hadSigmaOS {
-          try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: store.path)
-        } else {
-          try? FileManager.default.removeItem(at: data)
-        }
-        if let ws = app.library.workspaces.first(where: { $0.title == "Dew E2E Cloud" }) {
-          app.actions.deleteWorkspace(ws, undoable: false, userInitiated: false)
-        }
-        _ = app.library.removeShelfItems(app.library.shelves.filter { $0.title == "Dew E2E cloud tag" }.map(\.id))
-        await restore.restore()
-        await Self.waitForWindowToSettle(w, ctx)
-      }
-      importer.sigmaOSAccount = { answer }
-      importer.countSigmaOSPasswords = { 0 }
-      importer.readSigmaOS = { _ in
-        readLocal.count += 1
-        return SigmaOSImportScanner.Result(scan: BrowserImportScan(browser: .sigmaOS, profiles: []))
-      }
-      importer.tradeSigmaOSAccount = {
-        trades += 1
-        if failNext {
-          failNext = false
-          throw DewAPIError.http(status: 429, message: nil)
-        }
-        return SigmaOSTrade(session: SigmaOSCloudSnapshot(snapshot: snapshot, cookies: [.userDefault: [cookie]]), emailProven: true)
-      }
-      @MainActor func shot(_ name: String) async throws {
-        try await E2EWindowHelpers.captureBothAppearances(ctx, w, name, always: true)
-      }
-      try await ctx.env.ensureForeground(w)
-      app.onboarding = setup
-      _ = try await ctx.visibleControl("setup.page.import.pick", in: w, "the browsers page", timeout: 5)
-      try await Self.waitForSetupCard(w, app, ctx)
-      try await PixelScreen.moveToTwoX(w, ctx)
-      try await ctx.waitUntil("this Mac's SigmaOS listed", timeout: 5) { setup.sources.contains { $0.browser == .sigmaOS } }
-      ctx.expect(!setup.sources.contains { $0.browser == .sigmaOSAccount }, "no account row before the answer")
-      let picked = setup.selectedBrowser
-      // The answer comes while the page shows: the row slides in, and the browser the page picked stays picked.
-      answer = check
-      setup.sigmaOSAccountChecked()
-      try await ctx.waitUntil("both SigmaOS rows", timeout: 5) { setup.sources.contains { $0.browser == .sigmaOSAccount } }
-      ctx.expectEqual(setup.selectedBrowser, picked, "not picked: the page's pick stays")
-      let sigmaOS = setup.sources.filter { $0.browser.family == .sigmaOS }
-      ctx.expectEqual(sigmaOS.map(\.browser), [.sigmaOSAccount, .sigmaOS], "the account, used later, first")
-      ctx.expectEqual(sigmaOS.first?.summary, "Last used \(ImportSystem.shortDate(lastUsed))", "its last use, no device named")
-      ctx.expect(sigmaOS.last?.summary?.hasPrefix("On this Mac · last changed ") == true, "this Mac's says which it is",
-                 "\(String(describing: sigmaOS.last?.summary))")
-      _ = try await ctx.visibleControl("setup.source.sigmaos-account", in: w, "the account's row")
-      try await shot("setup-sigmaos-account-pick")
-
-      setup.chooseSource(.sigmaOSAccount)
-      let flow = try ctx.unwrap(setup.importFlow, "flow")
-      await setup.showWhatComesOver()
-      ctx.expectEqual(setup.importRows.map(\.id), ["workspaces", "pinned", "tags", "logins", "history"],
-                      "its rows: no Side Pages before any came, Logins for a proven address, no Passwords without some here")
-      ctx.expect(setup.importRows.allSatisfy { $0.count == nil }, "no counts before the trade")
-      ctx.expectEqual(flow.upcomingPrompts, [], "nothing for macOS to ask")
-      _ = try await ctx.visibleControl("setup.importHeadsUp", in: w, "where it comes from")
-      try await shot("setup-sigmaos-account-what")
-
-      try await Self.click("setup.primary", "Bring it over", in: w, ctx)
-      try await ctx.waitUntil("the trade failed", timeout: 10) { flow.problem != nil && flow.stage != .importing }
-      ctx.expectEqual(flow.problem?.message, "Too many tries. Wait a few minutes, then try again.", "the trade's own words")
-      // A merge that fails after the trade has no words of its own to show: the plain sentence, never the error.
-      let merge = ImportProblem(failures: [.session: .unreadable(""), .history: .unreadable("")], browser: .sigmaOSAccount, anySucceeded: false)
-      ctx.expect(merge.map { $0.message.hasPrefix("Your ") && $0.message.contains("couldn't be read from") } == true, "a failed merge",
-                 "\(String(describing: merge?.message))")
-      ctx.expect(flow.problem?.canRetry == true, "Try again")
-      _ = try await ctx.visibleControl("setup.importProblem", in: w, "the problem")
-      try await shot("setup-sigmaos-account-problem")
-
-      importer.startImport(flow)
-      try await ctx.waitUntil("brought over", timeout: 30) { flow.stage != .importing && flow.summary?.succeeded.contains(.session) == true }
-      ctx.expectEqual(trades, 2, "traded again on Try again")
-      let summary = try ctx.unwrap(flow.summary, "what came over")
-      ctx.expectEqual([summary.workspaces, summary.pinnedPages, summary.shelves, summary.historyItems, summary.cookies], [1, 1, 1, 1, 1],
-                      "every row came over")
-      ctx.expect(flow.problem == nil, "nothing left out", "\(String(describing: flow.problem))")
-      ctx.expect(app.library.workspaces.contains { $0.title == "Dew E2E Cloud" }, "its workspace is in the sidebar's list")
-      ctx.expectEqual(readLocal.count, 0, "nothing of this Mac's SigmaOS read")
-      try await ctx.waitUntil("All moved in", timeout: 10) { setup.model.importStage == .done }
-      _ = try await ctx.visibleControl("setup.page.import.what", in: w, "All moved in")
-      try await shot("setup-sigmaos-account-done")
-    }
+    // The SigmaOS account's source, in Dew's own build.
+    s.addTests(at: "setup.sigmaOSAccount")
 
     // Back from a wait went straight back to it (the page followed the flow every 150 ms), and a wait
     // went on behind the sign-in card after signing out (an inline flow counted as always on screen).
@@ -2285,9 +2162,6 @@ extension OnboardingSystem {
   /// The app on the right, as the page shows it: the app's (`appPreviewSpec`).
   var previewSpec: SetupPreviewSpec { appPreviewSpec }
 }
-
-/// How often the setup SigmaOS account spec's stand-in read this Mac's SigmaOS (off the main actor).
-private final class SetupSigmaOSReads: @unchecked Sendable { var count = 0 }
 
 /// Connect agents' page in setup's tests: the agents it shows as found (fixed, for its captures) and whether it has
 /// looked. Set by the agents' tests' provider (`SetupFlowAgentParts`); nil in a build without the page.

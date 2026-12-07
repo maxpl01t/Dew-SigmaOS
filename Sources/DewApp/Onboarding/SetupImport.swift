@@ -134,7 +134,7 @@ enum SetupImport {
       SetupImportRow(id: "pinned", types: [.session], symbol: "dew.pin.fill", title: "Pinned pages",
                      count: landed(summary?.pinnedPages ?? 0, .session) ?? counts.map { format($0.pinnedPages) }, target: .pinnedPages),
     ]
-    // The SigmaOS account has no counts before the trade: its Side Pages show once some came.
+    // The SigmaOS account has no counts before it comes over: its Side Pages show once some came.
     if flow.browser != .sigmaOSAccount || (done && (sidePages ?? 0) > 0) {
       rows.append(SetupImportRow(id: "splits", types: [.session], symbol: "rectangle.split.2x1.fill", title: "Side Pages",
                                  count: sidePages.map { $0 > 0 ? format($0) : "–" }))
@@ -199,8 +199,8 @@ enum SetupImport {
   }
 
   /// The SigmaOS account's box in What comes over, where this Mac's SigmaOS has its heads-up: where it comes from.
-  static func sigmaOSAccountCallout(_ check: SigmaOSAccountCheck?) -> (title: String, detail: String) {
-    let from = check?.lastUsedDate.map { "Its last session, from \(ImportSystem.shortDate($0))" } ?? "Its last session"
+  static func sigmaOSAccountCallout(_ found: SigmaOSAccountListing?) -> (title: String, detail: String) {
+    let from = found?.lastUsed.map { "Its last session, from \(ImportSystem.shortDate($0))" } ?? "Its last session"
     return ("From your SigmaOS account", "\(from).")
   }
 
