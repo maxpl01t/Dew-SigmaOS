@@ -1,0 +1,52 @@
+<!doctype html>
+<html data-fixture="index">
+<head>
+<meta charset="utf-8">
+<title>Dew E2E fixtures</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<link rel="icon" href="/favicon.svg">
+</head>
+<body>
+<h1>Dew E2E fixtures</h1>
+<p>Served by <code>scripts/fixture-server.mjs</code>.</p>
+<h2>Popups &amp; windows</h2>
+<ul>
+<li><a href="/popup/opener.html">OAuth opener</a> (sized / async / unsized / empty-URL / manual; cross-origin provider posts token to opener then closes)</li>
+<li><a href="/popup/links.html">Link dispositions</a> (target=_blank, rel=noopener, ⌘/middle/⇧/⌥-click, window.open variants)</li>
+<li><a href="/popup/close-self.html">window.close() from a tab</a></li>
+</ul>
+<h2>Media</h2>
+<ul>
+<li><a href="/media/video.html">Video PiP (canvas.captureStream)</a> · <a href="/media/video.html?src=webm&two=1">VP9 WebM + second video</a></li>
+<li><a href="/media/docpip.html">Document PiP</a></li>
+<li><a href="/media/gum.html">getUserMedia (camera + mic)</a></li>
+<li><a href="/media/gdm.html">getDisplayMedia (screen share)</a></li>
+<li><a href="/media/canvas-webgl.html">Canvas 2D + WebGL readPixels</a></li>
+<li><a href="/media/webrtc.html">WebRTC loopback</a></li>
+<li><a href="/media/meet.html">Meet-like call</a></li>
+<li><a href="/media/audio.html">Audible tab</a></li>
+<li><a href="/media/fullscreen.html">HTML fullscreen</a></li>
+<li><a href="/media/codecs.html">Codecs (H.264/AAC + VP9/Opus playback)</a></li>
+<li><a href="/media/autoplay.html">Autoplay per site (muted, with sound, play() without a click; cross-site and sandboxed frames)</a></li>
+</ul>
+<h2>Browser features</h2>
+<ul>
+<li><a href="/downloads/">Downloads</a></li>
+<li><a href="/dialogs/">JS dialogs</a></li>
+<li><a href="/find/">Find in page</a> · <a href="/find/many.html">1500 matches</a></li>
+<li>Theme colour: <a href="/theme/red.html">red</a> · <a href="/theme/blue.html">blue</a> · <a href="/theme/green.html">green</a> · <a href="/theme/none.html">none (top band)</a> · <a href="/theme/dynamic.html">dynamic</a> · <a href="/theme?meta=7c3aed&top=7c3aed">server-rendered</a></li>
+<li><a href="/focus/autofocus.html">Autofocus</a> · <a href="/focus/editable.html">Editable focus tracking</a></li>
+<li><a href="/keys/">Keyboard interplay</a></li>
+<li><a href="/errors/">Error cases</a></li>
+<li>Navigation: <a href="/nav/a.html">A</a> · <a href="/nav/b.html">B</a> · <a href="/nav/c.html">C</a> · <a href="/nav/title-change.html">title/favicon changes</a> · <a href="/nav/persist.html?mode=write">persistence probe</a></li>
+<li><a href="/extension/page.html">Extension test page</a> (probe extension in <code>/extension/probe/</code>)</li>
+</ul>
+<h2>Stress &amp; perf</h2>
+<ul>
+<li><a href="/stress/dom.html?n=20000">Heavy DOM (client)</a> · <a href="/stress/dom?n=5000">server-rendered</a></li>
+<li><a href="/stress/iframes?n=50&cross=1">50 iframes (cross-origin mix)</a></li>
+<li><a href="/stress/raf.html">rAF animation</a> · <a href="/stress/timers.html">busy timers</a></li>
+<li><a href="/tab?n=1">Tab page</a> · <a href="/perf/fcp.html">FCP probe</a> · <a href="/perf/switch.html">switch probe</a></li>
+</ul>
+</body>
+</html>

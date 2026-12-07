@@ -1,0 +1,77 @@
+<!doctype html>
+<html data-fixture="media.video">
+<head>
+<meta charset="utf-8">
+<title>Video PiP</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<style>video{background:#000;display:block;margin:8px 0} #small{width:160px}</style>
+</head>
+<body>
+<h1>Video Picture-in-Picture</h1>
+<p>Source: <b id="srcname"></b>. <code>?src=canvas</code> (default, canvas.captureStream), <code>?src=webm</code> (VP9/Opus) or <code>?src=mp4</code> (H.264/AAC, codec CEF). <code>?two=1</code> adds a smaller second video.</p>
+<video id="main" width="480" height="270" muted playsinline autoplay loop></video>
+<video id="small" muted playsinline autoplay loop></video>
+<canvas id="c" width="480" height="270" style="display:none"></canvas>
+<div class="row"><button id="play">Play</button><button id="pip">Enter PiP</button><button id="exit">Exit PiP</button><button id="swap">Swap sources</button></div>
+<div id="log"></div>
+<script>
+(async function () {
+  const main = document.getElementById('main');
+  const small = document.getElementById('small');
+  const src = F.params.get('src') || 'canvas';
+  document.getElementById('srcname').textContent = src;
+  F.report('pipEnabled', document.pictureInPictureEnabled === true);
+  F.report('inPip', false);
+  if (src === 'webm') {
+    main.src = '/media/test-vp9.webm';
+  } else if (src === 'mp4') {
+    main.src = '/media/test-h264.mp4';
+  } else {
+    F.animatedCanvas(document.getElementById('c'), 'pip');
+    main.srcObject = document.getElementById('c').captureStream(30);
+  }
+  if (F.params.get('two') === '1') {
+    const c2 = document.createElement('canvas'); c2.width = 160; c2.height = 90;
+    F.animatedCanvas(c2, 'small');
+    small.srcObject = c2.captureStream(15);
+  } else {
+    small.style.display = 'none';
+  }
+  F.countVideoFrames(main, 'frames');
+  for (const v of [main, small]) {
+    v.addEventListener('enterpictureinpicture', function (e) {
+      F.report('inPip', true); F.report('pipElement', v.id);
+      F.report('pipWindowSize', {w: e.pictureInPictureWindow.width, h: e.pictureInPictureWindow.height});
+      F.notify('pip', {entered: true, id: v.id});
+    });
+    v.addEventListener('leavepictureinpicture', function () {
+      F.report('inPip', false); F.report('leftPip', (window.__result.leftPip || 0) + 1);
+      F.notify('pip', {entered: false, id: v.id});
+    });
+    v.addEventListener('playing', function () { F.report('playing.' + v.id, true); });
+  }
+  async function play() {
+    try { await main.play(); F.report('playing', true); } catch (e) { F.report('playError', F.errorString(e)); }
+  }
+  document.getElementById('play').onclick = play;
+  document.getElementById('pip').onclick = async function () {
+    try { await main.requestPictureInPicture(); F.report('pipRequest', 'ok'); }
+    catch (e) { F.report('pipRequest', F.errorString(e)); }
+  };
+  document.getElementById('exit').onclick = async function () {
+    try { await document.exitPictureInPicture(); F.report('exitRequest', 'ok'); }
+    catch (e) { F.report('exitRequest', F.errorString(e)); }
+  };
+  document.getElementById('swap').onclick = function () {
+    const a = main.srcObject, b = small.srcObject;
+    main.srcObject = b; small.srcObject = a;
+    F.report('swapped', (window.__result.swapped || 0) + 1);
+  };
+  play();
+  F.ready();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+<!doctype html>
+<html data-fixture="errors">
+<head>
+<meta charset="utf-8">
+<title>Error cases</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Error cases</h1>
+<ul id="list"></ul>
+<script>
+(function () {
+  const cases = {
+    'not-found': '/status/404',
+    'server-error': '/status/500',
+    'connection-refused': F.config.refusedOrigin + '/',
+    'dns-failure': F.config.invalidHostURL,
+    'slow-8s': '/slow?ms=8000',
+    'hang': '/hang',
+    'redirect-loop': '/redirect-loop',
+    'unknown-scheme': 'dew-e2e-unknown-scheme://x',
+    'basic-auth': '/auth/basic?user=dew&pass=os',
+  };
+  const ul = document.getElementById('list');
+  Object.keys(cases).forEach(function (k) {
+    const li = document.createElement('li');
+    const a = document.createElement('a'); a.id = k; a.href = cases[k]; a.textContent = k + ' → ' + cases[k];
+    li.appendChild(a); ul.appendChild(li);
+  });
+  F.report('cases', cases);
+  F.ready();
+})();
+</script>
+</body>
+</html>

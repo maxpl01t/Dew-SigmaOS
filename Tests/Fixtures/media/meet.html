@@ -1,0 +1,124 @@
+<!doctype html>
+<html data-fixture="media.meet">
+<head>
+<meta charset="utf-8">
+<title>Meet-like call</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<script src="/media/rtc-loopback.js"></script>
+<style>
+  .tiles{display:flex;gap:8px;flex-wrap:wrap} .tile{background:#111;border-radius:10px;padding:4px;color:#ddd;font-size:12px}
+  .tile video,.tile canvas{display:block;width:240px;height:180px;border-radius:8px;background:#000}
+  #meter{height:6px;background:#2ecc71;width:0;transition:width .1s}
+</style>
+</head>
+<body>
+<h1>Meet-like call (local loopback)</h1>
+<p>Join = camera+mic (getUserMedia) → canvas "background blur" (2D filter) + WebGL tint → WebRTC loopback → remote tile. Present = getDisplayMedia. Pop out = Document PiP of the remote tile.</p>
+<div class="row"><button id="join">Join call</button><button id="present">Present screen</button><button id="popout">Pop out (Document PiP)</button><button id="vpip">Video PiP</button><button id="leave">Leave</button></div>
+<div id="meter"></div>
+<div class="tiles">
+  <div class="tile">self (raw)<video id="self" muted playsinline autoplay></video></div>
+  <div class="tile">processed<canvas id="proc" width="320" height="240"></canvas></div>
+  <div class="tile" id="remoteTile">remote<video id="remote" muted playsinline autoplay></video></div>
+  <div class="tile">screen<video id="screen" muted playsinline autoplay></video></div>
+</div>
+<canvas id="gl" width="320" height="240" style="display:none"></canvas>
+<pre id="stats"></pre>
+<div id="log"></div>
+<script>
+(function () {
+  let cam = null, lb = null, pipWin = null, screenStream = null;
+  const R = window.__result;
+  F.report('stage', 'idle');
+  function setupGL() {
+    const c = document.getElementById('gl');
+    const gl = c.getContext('webgl', {preserveDrawingBuffer: true});
+    if (!gl) return null;
+    const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, 'attribute vec2 p;varying vec2 uv;void main(){uv=p*.5+.5;uv.y=1.-uv.y;gl_Position=vec4(p,0.,1.);}'); gl.compileShader(vs);
+    const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, 'precision mediump float;varying vec2 uv;uniform sampler2D t;void main(){vec4 c=texture2D(t,uv);gl_FragColor=vec4(c.r*.9,c.g,c.b*1.1,1.);}'); gl.compileShader(fs);
+    const pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr); gl.useProgram(pr);
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return function (src) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); return c; };
+  }
+  document.getElementById('join').onclick = async function () {
+    F.report('stage', 'requesting-media');
+    try {
+      cam = await navigator.mediaDevices.getUserMedia({video: {width: 320, height: 240}, audio: true});
+    } catch (e) { F.report('gumError', e.name); F.report('stage', 'media-denied'); F.pass('meet', false, 'gum ' + e.name); return; }
+    F.report('camera', cam.getVideoTracks().map(function (t) { return t.label; }));
+    F.report('mic', cam.getAudioTracks().map(function (t) { return t.label; }));
+    const self = document.getElementById('self'); self.srcObject = cam;
+    F.countVideoFrames(self, 'selfFrames');
+    // Audio meter (mic).
+    const ac = new AudioContext(); const an = ac.createAnalyser(); ac.createMediaStreamSource(cam).connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    setInterval(function () { an.getByteTimeDomainData(buf); let m = 0; for (const x of buf) m = Math.max(m, Math.abs(x - 128)); F.report('micPeak', m); document.getElementById('meter').style.width = Math.min(100, m) + '%'; }, 150);
+    // Processing pipeline: 2D blur background + sharp centre, then WebGL tint.
+    const proc = document.getElementById('proc'); const ctx = proc.getContext('2d');
+    const glDraw = setupGL();
+    let processed = 0;
+    (function loop() {
+      if (self.readyState >= 2) {
+        ctx.filter = 'blur(8px)'; ctx.drawImage(self, 0, 0, 320, 240); ctx.filter = 'none';
+        ctx.save(); ctx.beginPath(); ctx.ellipse(160, 120, 70, 95, 0, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(self, 0, 0, 320, 240); ctx.restore();
+        if (glDraw) glDraw(proc);
+        processed++; if (processed % 10 === 0) F.report('processedFrames', processed);
+      }
+      requestAnimationFrame(loop);
+    })();
+    const out = proc.captureStream(24);
+    cam.getAudioTracks().forEach(function (t) { out.addTrack(t); });
+    F.report('stage', 'connecting');
+    try { lb = await RTCLoopback.start(out, {remoteVideo: document.getElementById('remote'), report: F.report}); }
+    catch (e) { F.report('negotiationError', F.errorString(e)); F.pass('meet', false, 'negotiation'); return; }
+    F.countVideoFrames(document.getElementById('remote'), 'remoteFrames');
+    setInterval(async function () { const s = await lb.stats(); F.report('stats', s); document.getElementById('stats').textContent = JSON.stringify(s, null, 1); }, 500);
+    try {
+      await F.waitFor(function () { return R.stats && R.stats.bytesReceived > 20000 && (R.remoteFrames || 0) >= 15 && (R.processedFrames || 0) >= 10; }, 15000, 250);
+      F.report('stage', 'in-call');
+      F.pass('meet', true);
+    } catch (e) { F.report('stage', 'stalled'); F.pass('meet', false, 'no media flow'); }
+  };
+  document.getElementById('present').onclick = async function () {
+    try {
+      screenStream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
+      const v = document.getElementById('screen'); v.srcObject = screenStream;
+      F.countVideoFrames(v, 'screenFrames');
+      F.report('presenting', true);
+      F.report('screenLabel', screenStream.getVideoTracks()[0].label);
+      if (lb) { lb.pc1.addTrack(screenStream.getVideoTracks()[0], screenStream); F.report('screenAddedToCall', true); }
+      screenStream.getVideoTracks()[0].addEventListener('ended', function () { F.report('presenting', false); });
+    } catch (e) { F.report('presentError', e.name); }
+  };
+  document.getElementById('popout').onclick = async function () {
+    if (!('documentPictureInPicture' in window)) { F.report('popoutError', 'API missing'); return; }
+    try {
+      pipWin = await documentPictureInPicture.requestWindow({width: 280, height: 220});
+      const tile = document.getElementById('remoteTile');
+      pipWin.document.body.style.margin = '0'; pipWin.document.body.style.background = '#111';
+      pipWin.document.body.append(tile);
+      F.report('poppedOut', true);
+      pipWin.addEventListener('pagehide', function () { document.querySelector('.tiles').append(tile); F.report('poppedOut', false); });
+    } catch (e) { F.report('popoutError', F.errorString(e)); }
+  };
+  document.getElementById('vpip').onclick = async function () {
+    try { await document.getElementById('remote').requestPictureInPicture(); F.report('videoPip', true); } catch (e) { F.report('videoPipError', F.errorString(e)); }
+  };
+  document.getElementById('leave').onclick = function () {
+    if (cam) cam.getTracks().forEach(function (t) { t.stop(); });
+    if (screenStream) screenStream.getTracks().forEach(function (t) { t.stop(); });
+    if (lb) lb.close();
+    if (pipWin) pipWin.close();
+    F.report('stage', 'left');
+  };
+  if (F.params.get('auto') === '1') document.getElementById('join').click();
+  F.ready();
+})();
+</script>
+</body>
+</html>

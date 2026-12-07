@@ -1,0 +1,26 @@
+.DS_Store
+build/
+DerivedData/
+ThirdParty/cef/
+ThirdParty/downloads/
+*.xcuserstate
+xcuserdata/
+.build/
+artifacts/tmp/
+# The remote test runner copies its runs' artifacts back here
+artifacts/host-*/
+Dew.xcodeproj/
+experiments/**/node_modules/
+# Local code-signing identity for dev builds (scripts/embed-cef.sh)
+Config/signing.local
+# Local backend secrets (Config/Backend.xcconfig includes it when present)
+Config/backend.local.xcconfig
+# Local bundle id for this checkout's builds (Config/App.xcconfig; HACKING.md says how to set one)
+Config/identity.local.xcconfig
+__pycache__/
+
+# Only openly licensed fonts live here (lint rule 17); the brand font is in Private/. A stale copy of it from before it
+# moved there: delete it; never commit it here
+Sources/DewCore/DesignSystem/Resources/Fonts/*.ttf
+!Sources/DewCore/DesignSystem/Resources/Fonts/PressStart2P-Regular.ttf
+/.ploy/

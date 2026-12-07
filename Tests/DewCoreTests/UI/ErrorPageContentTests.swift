@@ -1,0 +1,346 @@
+import XCTest
+@testable import DewCore
+
+/// Chromium net error → error page copy.
+final class ErrorPageContentTests: XCTestCase {
+  private let url = URL(string: "https://docs.example.co.uk/some/page")!
+
+  private func page(_ code: Int, url: URL? = URL(string: "https://www.example.com/a")!, canGoBack: Bool = false, seed: UInt64 = 1) -> ErrorPageContent? {
+    ErrorPageContent.make(code: code, url: url, canGoBack: canGoBack, seed: seed)
+  }
+
+  func testAbortedShowsNoPage() {
+    XCTAssertNil(page(-3))
+  }
+
+  func testDefaultPageShowsTheCode() throws {
+    let p = try XCTUnwrap(page(-1234))
+    XCTAssertEqual(p.text, "If it means anything to you, the error code is -1234.")
+    XCTAssertEqual(p.action, .reload)
+    XCTAssertTrue(ErrorPageContent.confusedIcons.contains(p.icon))
+  }
+
+  func testNameNotResolvedIsABadHostWithEditLink() throws {
+    let p = try XCTUnwrap(page(-105))
+    XCTAssertTrue(ErrorPageContent.mythicalIcons.contains(p.icon))
+    XCTAssertTrue(ErrorPageContent.mythWords.map { "Is this website \($0)?" }.contains(p.title), p.title)
+    XCTAssertEqual(p.text, "This website doesn't seem to exist… If it means anything to you, we call this a \"bad host\".")
+    XCTAssertEqual(p.action, .editURL)
+  }
+
+  func testInvalidURLIsABadURLWithTryAgain() throws {
+    let p = try XCTUnwrap(page(-300))
+    XCTAssertEqual(p.text, "This website doesn't seem to exist… If it means anything to you, we call this a \"bad URL\".")
+    XCTAssertEqual(p.action, .reload)
+  }
+
+  func testTimeoutsUseSlowAnimalsAndTheSite() throws {
+    for code in [-7, -118] {
+      let p = try XCTUnwrap(page(code))
+      XCTAssertTrue(ErrorPageContent.slowIcons.contains(p.icon))
+      XCTAssertEqual(p.text, "Something seems to be wrong with the server at example.com.")
+      XCTAssertEqual(p.action, .reload)
+    }
+  }
+
+  func testUnknownSchemeMentionsTheScheme() throws {
+    let p = try XCTUnwrap(page(-302, url: URL(string: "zoommtg://join?id=1")))
+    XCTAssertEqual(p.icon, "🙈")
+    XCTAssertEqual(p.text, "It's probably related to the \"zoommtg://\" at the start of the link.")
+    XCTAssertEqual(p.action, .editURL)
+    XCTAssertEqual(try XCTUnwrap(page(-302, url: nil)).text, "It's probably related to the \"scheme\" at the start of the link.")
+  }
+
+  func testBlockedChromiumPageIsDewCantOpenWithEditLink() throws {
+    let p = try XCTUnwrap(page(-22, url: URL(string: "chrome://history-sync-optin/"), canGoBack: true))
+    XCTAssertEqual(p.icon, "🙈")
+    XCTAssertEqual(p.title, "Dew can't open this page…")
+    XCTAssertEqual(p.text, "It's probably related to the \"chrome://\" at the start of the link.")
+    XCTAssertEqual(p.action, .editURL)
+  }
+
+  /// A Chromium page in a mini-window shows Dew's card only for a blocked page and a certificate warning (its own page
+  /// retries the rest); a WebKit page, which has no error page, for every failure.
+  func testInAMiniWindowDewsCardShowsForABlockedPageACertificateWarningAndEveryWebKitFailure() {
+    XCTAssertTrue(ErrorPageContent.showsInMiniWindow(code: -22, engine: .chromium))
+    XCTAssertTrue(ErrorPageContent.showsInMiniWindow(code: -200, engine: .chromium), "a certificate warning: Chromium's page has no way past")
+    for code in [-105, -106, -302, -301, -3] {
+      XCTAssertFalse(ErrorPageContent.showsInMiniWindow(code: code, engine: .chromium), "\(code): Chromium's own page, which retries")
+    }
+    for code in [-102, -105, -106, -118, -2, -200] {
+      XCTAssertTrue(ErrorPageContent.showsInMiniWindow(code: code, engine: .webkit), "\(code): WebKit keeps the old page; Dew's card")
+    }
+  }
+
+  func testWebsiteDown() throws {
+    for code in [-102, -104, -109] {
+      let p = try XCTUnwrap(page(code))
+      XCTAssertEqual(p.icon, "💥")
+      XCTAssertEqual(p.text, "The servers for example.com seem to be down. Maybe contact them?")
+      XCTAssertEqual(p.action, .reload)
+    }
+  }
+
+  func testConnectionDroppedAndOffline() throws {
+    // -137 (no DNS, as when the Wi-Fi drops) is retried as a dropped connection (`ErrorAutoRetry`): the card says so.
+    for code in [-101, -21, -100, -137] {
+      let p = try XCTUnwrap(page(code))
+      XCTAssertEqual(p.icon, "😭")
+      XCTAssertEqual(p.title, "Internet dropped!")
+    }
+    let offline = try XCTUnwrap(page(-106))
+    XCTAssertEqual(offline.title, "No internet!")
+    XCTAssertEqual(offline.text, "Oops, it looks like your internet connection is down.")
+  }
+
+  func testRedirectsAndGibberish() throws {
+    XCTAssertEqual(try XCTUnwrap(page(-310)).title, "Diiizzzzyyyy")
+    let gibberish = try XCTUnwrap(page(-324))
+    XCTAssertEqual(gibberish.title, "Confused!")
+    XCTAssertEqual(gibberish.action, .editURL)
+    XCTAssertEqual(try XCTUnwrap(page(-320, canGoBack: true)).action, .goBack)
+  }
+
+  func testFileNotFoundUsesSiteAndBackOrEdit() throws {
+    let p = try XCTUnwrap(page(-6, url: url))
+    XCTAssertTrue(ErrorPageContent.mythWords.map { "Is this webpage \($0)?" }.contains(p.title))
+    XCTAssertEqual(p.text, "This webpage doesn't seem to exist on example.co.uk.")
+    XCTAssertEqual(p.action, .editURL)
+    XCTAssertEqual(try XCTUnwrap(page(-6, canGoBack: true)).action, .goBack)
+  }
+
+  /// A certificate's date error while Dew's server says the Mac's clock is off: the clock is the reason, and setting it
+  /// the fix. Any other certificate error, or a date error on a clock that's right (or not known), keeps the usual text.
+  func testACertificateDateErrorOnAWrongClockSaysTheClockIsTheReason() throws {
+    let url = URL(string: "https://www.example.com/a")!
+    for (clock, way) in [(ServerClock.Skew.ahead, "ahead"), (.behind, "behind")] {
+      for noWayPast in [false, true] {
+        let p = try XCTUnwrap(ErrorPageContent.make(code: -201, url: url, canGoBack: true, seed: 1, noWayPast: noWayPast, clock: clock))
+        XCTAssertEqual(p.text, "Your Mac's clock is \(way), so Dew can't check www.example.com's certificate: "
+                       + "set the right date and time in System Settings.")
+        XCTAssertEqual(p.title, "This connection isn't private")
+        XCTAssertEqual(p.proceed, noWayPast ? nil : .continueAnyway, "the buttons stay as they were")
+      }
+      let other = try XCTUnwrap(ErrorPageContent.make(code: -202, url: url, canGoBack: true, seed: 1, clock: clock))
+      XCTAssertEqual(other.text, "www.example.com's certificate isn't valid, so someone could be pretending to be it.",
+                     "not a date error: the clock isn't the reason")
+    }
+    let rightClock = try XCTUnwrap(ErrorPageContent.make(code: -201, url: url, canGoBack: true, seed: 1, clock: nil))
+    XCTAssertEqual(rightClock.text, "www.example.com's certificate isn't valid, so someone could be pretending to be it.")
+  }
+
+  func testSSLAndCertificates() throws {
+    let ssl = try XCTUnwrap(page(-107))
+    XCTAssertEqual(ssl.title, "This connection is not secure.")
+    XCTAssertEqual(ssl.text, "We can't connect safely to example.com due to something called an \"SSL error\".")
+    for code in [-200, -202, -219, -299] {
+      // The warning (Chrome's committed interstitial): Go back to the page they were on (Edit Link with none), and
+      // Continue anyway.
+      for canGoBack in [true, false] {
+        let cert = try XCTUnwrap(page(code, canGoBack: canGoBack))
+        XCTAssertEqual(cert.icon, "✋")
+        XCTAssertEqual(cert.title, "This connection isn't private")
+        XCTAssertEqual(cert.action, canGoBack ? .backToSafety : .editURL, "\(code), canGoBack \(canGoBack)")
+        XCTAssertEqual(cert.proceed, .continueAnyway)
+        XCTAssertEqual(cert.text, "www.example.com's certificate isn't valid, so someone could be pretending to be it.")
+        // A host that only allows secure connections (HSTS): no Continue anyway, and why.
+        let strict = try XCTUnwrap(ErrorPageContent.make(code: code, url: URL(string: "https://www.example.com/a")!, canGoBack: canGoBack,
+                                                         seed: 1, noWayPast: true))
+        XCTAssertEqual(strict.action, canGoBack ? .backToSafety : .editURL, "\(code), canGoBack \(canGoBack)")
+        XCTAssertNil(strict.proceed)
+        XCTAssertEqual(strict.text, "www.example.com only allows secure connections, and its certificate isn't valid, so Dew can't open it.")
+        // What an agent reads in the page's place (`AgentErrorCard`): the same card, its ways out as commands.
+        let warning = AgentErrorCard(error: LoadError(code: code, description: "ERR_CERT", failedURL: URL(string: "https://www.example.com/a")!))
+        let back = canGoBack ? "dew dialog dismiss" : "dew navigate <url>"
+        XCTAssertEqual(warning.readout(canGoBack: canGoBack, noWayPast: false).waysOut.map(\.command), [back, "dew dialog accept"])
+        let strictRead = warning.readout(canGoBack: canGoBack, noWayPast: true)
+        XCTAssertEqual(strictRead.waysOut.map(\.command), [back], "no way past: no accept")
+        XCTAssertEqual(strictRead.text, strict.text)
+        // `dew mcp`'s agent tool can't go past it: Continue anyway is the person's, with no command.
+        let personOnly = warning.readout(canGoBack: canGoBack, noWayPast: false, personOnly: true)
+        XCTAssertEqual(personOnly.waysOut.map(\.command), [back, nil], "the agent tool: no accept")
+        XCTAssertTrue(personOnly.lines.contains("- Continue anyway: only the person can, in Dew"), personOnly.lines)
+        // Loading again (Continue anyway, a reload): waited for, not given again.
+        let loading = AgentErrorCard(error: warning.error, loading: true).readout(canGoBack: canGoBack, noWayPast: false)
+        XCTAssertEqual(loading.waysOut.map(\.command), [back, "dew wait"], "loading again: wait, no second accept")
+      }
+      XCTAssertTrue(ErrorPageContent.showsInMiniWindow(code: code, engine: .chromium), "a mini-window shows the warning, not Chromium's page")
+    }
+    let other = try XCTUnwrap(ErrorPageContent.make(code: -107, url: nil, canGoBack: false, seed: 1, noWayPast: true))
+    XCTAssertEqual(other.action, .reload, "only a certificate error's card changes")
+    XCTAssertNil(other.proceed)
+    XCTAssertFalse(ErrorPageContent.showsInMiniWindow(code: -107, engine: .chromium))
+    XCTAssertEqual(ErrorPageContent.certificateDescription(host: nil, noWayPast: true),
+                   "This site only allows secure connections, and its certificate isn't valid, so Dew can't open it.")
+    let client = try XCTUnwrap(page(-110))
+    XCTAssertEqual(client.icon, "🌸")
+    XCTAssertEqual(client.title, "Oopsy Daisy")
+    XCTAssertEqual(try XCTUnwrap(page(-117, canGoBack: true)).action, .goBack)
+  }
+
+  func testSeedIsStableAndVaries() {
+    XCTAssertEqual(page(-105, seed: 42), page(-105, seed: 42))
+    let icons = Set((0..<64).compactMap { page(-105, seed: UInt64($0))?.icon })
+    XCTAssertGreaterThan(icons.count, 3)
+    let titles = Set((0..<64).compactMap { page(-105, seed: UInt64($0))?.title })
+    XCTAssertEqual(titles.count, 3)
+  }
+
+  func testSecondLevelDomain() {
+    XCTAssertEqual(SiteName.secondLevelDomain(of: URL(string: "https://a.b.example.com/x")), "example.com")
+    XCTAssertEqual(SiteName.secondLevelDomain(of: URL(string: "https://www.bbc.co.uk")), "bbc.co.uk")
+    XCTAssertEqual(SiteName.secondLevelDomain(of: URL(string: "http://localhost:8080")), "localhost")
+    XCTAssertNil(SiteName.secondLevelDomain(of: URL(string: "about:blank")))
+    XCTAssertEqual(SiteName.origin(of: URL(string: "https://intranet.example.com:8443/a")), "https://intranet.example.com:8443")
+  }
+
+  // MARK: Find the Raccoon (the game on the no-internet card)
+
+  func testTheGameIsOfferedOnlyWithNoInternetAndInACardItFits() {
+    XCTAssertTrue(RaccoonGame.offered(code: -106, inMiniWindow: false))
+    // A mini-window keeps Chromium's own page (and its retry) for no internet: Dew's card, and so the game, isn't there.
+    XCTAssertFalse(ErrorPageContent.showsInMiniWindow(code: -106, engine: .chromium))
+    // A WebKit page's card is there (it has no error page of its own), without the game: it opens in the main window and
+    // would take the mini-window's page back there when it's over.
+    XCTAssertTrue(ErrorPageContent.showsInMiniWindow(code: -106, engine: .webkit))
+    XCTAssertFalse(RaccoonGame.offered(code: -106, inMiniWindow: true), "a WebKit mini-window's no-internet card: no game")
+    for code in [-105, -102, -101, -21, -7, -118, -137, -22, -200, -1234] {
+      XCTAssertFalse(RaccoonGame.offered(code: code, inMiniWindow: false), "\(code)")
+    }
+    // A split or side pane at the smallest window (280 pt) still offers it.
+    XCTAssertTrue(RaccoonGame.fits(CGSize(width: 280, height: 400)))
+    XCTAssertTrue(RaccoonGame.fits(CGSize(width: 240, height: 200)))
+    XCTAssertFalse(RaccoonGame.fits(CGSize(width: 239, height: 600)))
+    XCTAssertFalse(RaccoonGame.fits(CGSize(width: 900, height: 199)))
+    XCTAssertFalse(RaccoonGame.keeps(isPrivate: true))
+    XCTAssertTrue(RaccoonGame.keeps(isPrivate: false))
+  }
+
+  /// The page's only messages: a whole score in range, the sound switch, or which of its five tabs a raccoon has.
+  /// Anything else is dropped.
+  func testTheGameMayOnlySendItsBestScoreAndItsSoundSwitch() {
+    let cases: [(Any, RaccoonGame.Message?)] = [
+      (["best": NSNumber(value: 1200)], .best(1200)),
+      (["best": NSNumber(value: 0)], .best(0)),
+      (["best": NSNumber(value: 999_999)], .best(999_999)),
+      (["best": NSNumber(value: 1_000_000)], nil),
+      (["best": NSNumber(value: -5)], nil),
+      (["best": NSNumber(value: 12.5)], nil),
+      (["best": NSNumber(value: Double.nan)], nil),
+      (["best": NSNumber(value: true)], nil),
+      (["best": "1200"], nil),
+      (["sound": NSNumber(value: true)], .sound(true)),
+      (["sound": NSNumber(value: false)], .sound(false)),
+      (["sound": NSNumber(value: 1)], nil),
+      (["best": NSNumber(value: 10), "sound": NSNumber(value: true)], nil),
+      (["tabs": ["Inbox"]], nil),
+      (["taken": NSNumber(value: 0)], .taken(0)),
+      (["taken": NSNumber(value: 31)], .taken(31)),
+      (["taken": NSNumber(value: 32)], nil),
+      (["taken": NSNumber(value: -1)], nil),
+      (["taken": NSNumber(value: 2.5)], nil),
+      (["taken": NSNumber(value: true)], nil),
+      (["taken": [1]], nil),
+      (["raid": NSNumber(value: 4)], .raid(4)),
+      (["raid": NSNumber(value: 33)], .raid(33)),
+      (["raid": NSNumber(value: 1024)], .raid(1024)),
+      (["raid": NSNumber(value: 32768)], nil),
+      (["taken": NSNumber(value: 33)], nil),
+      (["raid": NSNumber(value: true)], nil),
+      ("best", nil),
+      (NSNumber(value: 10), nil),
+    ]
+    for (body, expected) in cases { XCTAssertEqual(RaccoonGame.message(body), expected, "\(body)") }
+  }
+
+  func testTheKeptBestNeverGoesDownAndTheStartScriptIsBounded() {
+    XCTAssertEqual(RaccoonGame.keptBest(stored: 500, reported: 300), 500)
+    XCTAssertEqual(RaccoonGame.keptBest(stored: 500, reported: 800), 800)
+    XCTAssertEqual(RaccoonGame.keptBest(stored: 0, reported: 5_000_000), RaccoonGame.maxScore)
+    XCTAssertEqual(RaccoonGame.bootstrapScript(best: 42, sound: true), "window.__dew = Object.freeze({ best: 42, sound: true });")
+    XCTAssertEqual(RaccoonGame.bootstrapScript(best: -3, sound: false), "window.__dew = Object.freeze({ best: 0, sound: false });")
+    // The person's page names for the game's tabs: at most five, each cut to 40 with no control or direction marks, as
+    // JSON text (a quote or a script tag in a title stays text). A page with nothing to show is left out before the count.
+    let long = String(repeating: "a", count: 60)
+    XCTAssertEqual(RaccoonGame.tabNames(["Inbox", "  ", "a\u{202E}b\nc", long, "4", "5", "6"]), ["Inbox", "abc", String(repeating: "a", count: 40), "4", "5"])
+    XCTAssertEqual(RaccoonGame.bootstrapScript(best: 1, sound: false, tabs: ["Say \"hi\"", "</script>"]),
+                   "window.__dew = Object.freeze({ best: 1, sound: false, tabs: Object.freeze([\"Say \\\"hi\\\"\",\"<\\/script>\"]) });")
+    XCTAssertEqual(RaccoonGame.bootstrapScript(best: 1, sound: false, tabs: ["A"], rows: true),
+                   "window.__dew = Object.freeze({ best: 1, sound: false, tabs: Object.freeze([\"A\"]), rows: true });")
+    XCTAssertEqual(RaccoonGame.bootstrapScript(best: 1, sound: false, rows: true), "window.__dew = Object.freeze({ best: 1, sound: false });",
+                   "no rows without names")
+    XCTAssertEqual(RaccoonGame.takenFlags(0b00101, count: 3), [true, false, true])
+    let raid = RaccoonGame.raidFlags(0b00100_00010_00111, count: 3)
+    XCTAssertEqual(raid.out, [true, true, true], "three raccoons out")
+    XCTAssertEqual(raid.fromEdge, [false, true, false], "the second came from the window's far edge")
+    XCTAssertEqual(raid.fromTop, [false, false, true], "the third came down from the window's top")
+    XCTAssertEqual(RaccoonGame.takenFlags(0b11111, count: 2), [true, true], "only the tabs Dew named")
+    XCTAssertEqual(RaccoonGame.takenFlags(0b00001, count: 9).count, RaccoonGame.tabCount)
+    // The deal waits for the sidebar's rows (laid out and scrolled a moment after the page area) to be there and at
+    // rest, never for a sidebar that is hidden, a workspace with no page to name a tab after, or longer than `dealWait`.
+    let steady = RaccoonGame.dealSteadyLooks
+    let waits: [(eligible: Int, onScreen: Int, steady: Int, sidebar: Bool, waited: TimeInterval, expected: Bool)] = [
+      (2, 0, steady, true, 0, true), (2, 0, steady, true, 1.95, true), (2, 0, steady, true, RaccoonGame.dealWait, false),
+      (2, 1, 1, true, 0.1, true), (2, 1, steady - 1, true, 0.1, true), (2, 1, steady, true, 0.1, false),
+      (2, 1, 1, true, RaccoonGame.dealWait, false), (2, 0, 1, false, 0, false), (2, 2, 1, false, 0, false), (0, 0, 1, true, 0, false),
+    ]
+    for row in waits {
+      XCTAssertEqual(RaccoonGame.dealWaits(eligible: row.eligible, onScreen: row.onScreen, steadyLooks: row.steady, sidebarShown: row.sidebar,
+                                           waited: row.waited), row.expected, "\(row)")
+    }
+  }
+
+  /// What an agent reads in the place of Dew's error card (`AgentErrorCard.readout`): the card's title and text, and its
+  /// buttons as commands (Try Again `dew reload`, Go Back `dew back`, Edit Link `dew navigate`); the person's own buttons
+  /// (Open in Chromium, a local page's Start, Show log, Start again, Open in Terminal and Copy) with no command; while it
+  /// tries again, `dew wait`.
+  func testAnAgentReadsEveryCardWithItsButtonsAsCommands() {
+    func card(_ code: Int, _ url: String = "https://www.example.com/a") -> AgentErrorCard {
+      AgentErrorCard(error: LoadError(code: code, description: "ERR", failedURL: URL(string: url)!))
+    }
+    func commands(_ readout: AgentErrorCard.Readout) -> [String?] { readout.waysOut.map(\.command) }
+
+    let down = card(-102).readout(canGoBack: true, noWayPast: false, extras: .init(retriesByItself: true))
+    XCTAssertEqual(down.dataKey, "errorPage")
+    XCTAssertEqual(commands(down), ["dew reload"])
+    XCTAssertTrue(card(-102).refusal.contains("dew reload"), card(-102).refusal)
+
+    XCTAssertEqual(commands(card(-6).readout(canGoBack: true, noWayPast: false)), ["dew back"], "not found: Go Back")
+    XCTAssertEqual(commands(card(-6).readout(canGoBack: false, noWayPast: false)), ["dew navigate <url>"], "with nowhere to go: Edit Link")
+    XCTAssertEqual(commands(card(-105).readout(canGoBack: true, noWayPast: false)), ["dew navigate <url>"], "a bad host: Edit Link")
+
+    let webKit = card(-102).readout(canGoBack: true, noWayPast: false, extras: .init(offersChromium: true))
+    XCTAssertEqual(commands(webKit), ["dew reload", nil], "Open in Chromium is the person's")
+
+    let local = LocalProjectCopy.Refused(title: "site isn't running", text: "Start it.", command: "bun run dev",
+                                         folder: URL(fileURLWithPath: "/tmp/site"))
+    let refused = card(-102, "http://localhost:3000/").readout(canGoBack: true, noWayPast: false, extras: .init(local: local))
+    XCTAssertEqual(refused.title, local.title, "the local page's own card")
+    XCTAssertEqual(commands(refused), ["dew reload", nil, nil], "Open in Terminal and Copy are the person's")
+    // Where Dew can run the project, the card's Start (and Copy), or its server's Show log or Start again, in Open in
+    // Terminal's place: the person's, as no `dew` command starts a project.
+    for (server, buttons) in [(LocalProjectCopy.Refused.Server.start, ["Try Again", "Start", "Copy “bun run dev”"]),
+                              (.running, ["Try Again", "Show log"]), (.ended, ["Try Again", "Start again"])] {
+      var offered = local
+      offered.server = server
+      let readout = card(-102, "http://localhost:3000/").readout(canGoBack: true, noWayPast: false, extras: .init(local: offered))
+      XCTAssertEqual(readout.waysOut.map(\.button), buttons, "\(server)")
+      XCTAssertEqual(commands(readout), ["dew reload"] + Array(repeating: nil, count: buttons.count - 1), "\(server): the person's")
+    }
+
+    let retrying = AgentErrorCard(error: card(-102).error, loading: true)
+    XCTAssertEqual(commands(retrying.readout(canGoBack: true, noWayPast: false)), ["dew wait"], "trying again: wait, no second try")
+    XCTAssertTrue(retrying.refusal.contains("dew wait"), retrying.refusal)
+    XCTAssertFalse(retrying.readout(canGoBack: true, noWayPast: false).forPerson.contains("dew "), "Dew Agent's: no dew commands")
+
+    XCTAssertFalse(AgentErrorCard.shows(LoadError(code: -3, description: "ERR_ABORTED", failedURL: nil)), "ERR_ABORTED has no card")
+    XCTAssertTrue(AgentErrorCard.shows(LoadError(code: -9999, description: "ERR", failedURL: nil)), "an unknown error has one")
+    XCTAssertEqual(card(-202).readout(canGoBack: true, noWayPast: false).dataKey, "certificateWarning", "the warning's own")
+    // `dew console` and `dew network`: refused under a certificate warning only.
+    XCTAssertFalse(card(-102).refusesLogs, "a site that's down: its logs are still read")
+    XCTAssertTrue(card(-202).refusesLogs, "a certificate warning: refused")
+    let chromium = card(-102).readout(canGoBack: true, noWayPast: false, extras: .init(logsReadable: true))
+    XCTAssertTrue(chromium.lines.contains("dew console"), "a page with DevTools: its readout says its logs are still read")
+    XCTAssertFalse(down.lines.contains("dew console"), "a WebKit page's has none to read")
+  }
+}

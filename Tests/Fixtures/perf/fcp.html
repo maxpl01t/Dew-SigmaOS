@@ -1,0 +1,26 @@
+<!doctype html>
+<html data-fixture="perf.fcp">
+<head>
+<meta charset="utf-8">
+<title>FCP probe</title>
+<style>html,body{margin:0;background:#fff;font:16px system-ui} h1{padding:24px;margin:0}</style>
+</head>
+<body>
+<h1>First contentful paint probe</h1>
+<script>
+// Reports paint timings as epoch milliseconds so the app can compare them with process start time.
+window.__result = {timeOrigin: performance.timeOrigin};
+window.__ready = false;
+function report(name, startTime) {
+  window.__result[name] = {rel: startTime, epoch: performance.timeOrigin + startTime};
+}
+new PerformanceObserver(function (list) {
+  for (const e of list.getEntries()) report(e.name, e.startTime);
+  if (window.__result['first-contentful-paint']) window.__ready = true;
+}).observe({type: 'paint', buffered: true});
+requestAnimationFrame(function () { requestAnimationFrame(function () { report('double-raf', performance.now()); }); });
+const nav = performance.getEntriesByType('navigation')[0];
+if (nav) window.__result.navigation = {responseEnd: nav.responseEnd, domContentLoaded: nav.domContentLoadedEventEnd};
+</script>
+</body>
+</html>

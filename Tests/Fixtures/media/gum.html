@@ -1,0 +1,83 @@
+<!doctype html>
+<html data-fixture="media.gum">
+<head>
+<meta charset="utf-8">
+<title>getUserMedia</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Camera &amp; microphone (getUserMedia)</h1>
+<p><code>?video=0|1&amp;audio=0|1&amp;auto=1</code> — results in <code>window.__result</code>.</p>
+<div class="row"><button id="start">Start camera + mic</button><button id="stop">Stop</button></div>
+<video id="v" width="320" height="240" muted playsinline autoplay style="background:#000"></video>
+<div id="log"></div>
+<script>
+(function () {
+  const wantVideo = F.params.get('video') !== '0';
+  const wantAudio = F.params.get('audio') !== '0';
+  let stream = null;
+  F.report('status', 'idle');
+  async function queryPerms() {
+    const out = {};
+    for (const name of ['camera', 'microphone']) {
+      try { out[name] = (await navigator.permissions.query({name: name})).state; } catch (e) { out[name] = 'n/a'; }
+    }
+    return out;
+  }
+  queryPerms().then(function (p) { F.report('permissionsBefore', p); });
+  async function start() {
+    F.report('status', 'requesting');
+    const t0 = F.now();
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({video: wantVideo ? {width: 640, height: 480} : false, audio: wantAudio});
+      F.report('grantedAfterMs', F.now() - t0);
+      F.report('gumOk', true);
+      F.report('tracks', stream.getTracks().map(function (t) { return {kind: t.kind, label: t.label, readyState: t.readyState, settings: t.getSettings ? t.getSettings() : null}; }));
+      const v = document.getElementById('v');
+      v.srcObject = stream;
+      if (wantVideo) {
+        F.countVideoFrames(v, 'videoFrames');
+        v.addEventListener('loadedmetadata', function () { F.report('videoSize', {w: v.videoWidth, h: v.videoHeight}); });
+      }
+      if (wantAudio) {
+        const ac = new AudioContext();
+        const an = ac.createAnalyser();
+        ac.createMediaStreamSource(stream).connect(an);
+        const buf = new Uint8Array(an.fftSize);
+        let maxDev = 0;
+        const iv = setInterval(function () {
+          an.getByteTimeDomainData(buf);
+          for (const b of buf) maxDev = Math.max(maxDev, Math.abs(b - 128));
+          F.report('audioPeak', maxDev);
+          F.report('audioContextState', ac.state);
+        }, 100);
+        setTimeout(function () { clearInterval(iv); }, 10000);
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      F.report('devices', devices.map(function (d) { return {kind: d.kind, label: d.label, hasId: d.deviceId !== ''}; }));
+      F.report('permissionsAfter', await queryPerms());
+      F.report('status', 'live');
+      await F.waitFor(function () { return !wantVideo || (window.__result.videoFrames || 0) >= 10; }, 8000).catch(function () {});
+      F.pass('gum', !wantVideo || (window.__result.videoFrames || 0) >= 10);
+    } catch (e) {
+      F.report('gumOk', false);
+      F.report('gumError', e.name);
+      F.report('gumErrorMessage', e.message);
+      F.report('status', 'error');
+      F.report('permissionsAfter', await queryPerms());
+      F.pass('gum', false, e.name);
+    }
+  }
+  document.getElementById('start').onclick = start;
+  document.getElementById('stop').onclick = function () {
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    F.report('status', 'stopped');
+  };
+  if (F.params.get('auto') === '1') start();
+  F.ready();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html data-fixture="keys">
+<head>
+<meta charset="utf-8">
+<title>Keyboard interplay</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Keyboard shortcut interplay</h1>
+<p>This page calls <code>preventDefault()</code> for the keys in <code>?consume=</code> (default <code>j,Meta+k,Meta+Shift+p</code>) — like Gmail/Slack. Unconsumed keys should reach Dew (layer-behind shortcuts), consumed ones must not.</p>
+<input id="field" placeholder="type here (editable: single keys are text)" style="width:360px">
+<div id="log"></div>
+<script>
+(function () {
+  const consume = (F.params.get('consume') || 'j,Meta+k,Meta+Shift+p').split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
+  F.report('consumeList', consume);
+  function combo(e) {
+    const parts = [];
+    if (e.metaKey) parts.push('meta'); if (e.ctrlKey) parts.push('control'); if (e.altKey) parts.push('alt'); if (e.shiftKey) parts.push('shift');
+    parts.push(e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase());
+    return parts.join('+');
+  }
+  const log = [];
+  function record(type, e, consumed) {
+    log.push({type: type, key: e.key, code: e.code, combo: combo(e), consumed: consumed, target: e.target.id || e.target.tagName.toLowerCase(), repeat: e.repeat});
+    if (log.length > 200) log.shift();
+    F.report('keyLog', log);
+  }
+  window.addEventListener('keydown', function (e) {
+    const c = combo(e);
+    const consumed = consume.includes(c);
+    if (consumed) { e.preventDefault(); F.report('consumedCount', (window.__result.consumedCount || 0) + 1); }
+    record('keydown', e, consumed);
+  }, true);
+  window.addEventListener('keyup', function (e) { record('keyup', e, false); }, true);
+  document.getElementById('field').addEventListener('input', function (e) { F.report('value', e.target.value); });
+  F.ready();
+})();
+</script>
+</body>
+</html>

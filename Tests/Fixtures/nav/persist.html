@@ -1,0 +1,19 @@
+<!doctype html>
+<html data-fixture="nav.persist">
+<head><meta charset="utf-8"><title>Persistence probe</title><script src="/__config.js"></script><script src="/lib/fixture.js"></script></head>
+<body><h1>Persistence probe</h1><p id="out"></p>
+<script>
+// Writes/reads localStorage + cookie so a relaunch test can verify storage persistence.
+const key = F.params.get('key') || 'e2e';
+const mode = F.params.get('mode') || 'read';
+if (mode === 'write') {
+  const v = F.params.get('value') || String(Date.now());
+  localStorage.setItem(key, v);
+  document.cookie = key + '=' + v + '; max-age=2592000; path=/; samesite=lax';
+  F.report('wrote', v);
+}
+F.report('localStorage', localStorage.getItem(key));
+F.report('cookie', (document.cookie.split('; ').find(function (c) { return c.startsWith(key + '='); }) || '').split('=')[1] || null);
+document.getElementById('out').textContent = JSON.stringify(window.__result);
+F.ready();
+</script></body></html>

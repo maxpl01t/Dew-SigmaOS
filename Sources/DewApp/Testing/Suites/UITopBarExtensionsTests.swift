@@ -1,0 +1,426 @@
+#if DEW_HARNESS_BUNDLE
+@testable import Dew
+#endif
+import AppKit
+import DewCore
+
+/// The workspace's pinned extensions in the main page's title pill, between reload and Copy link, and
+/// Ask Dew just left of Lazy Search. Three places at most: a 4th pin turns the first pinned place into a puzzle whose
+/// dropdown holds the 3rd and 4th, and nothing else moves.
+extension UISuites {
+  func addTopBarExtensionsTests(_ s: E2ESuite) {
+    s.test("topbar extensions: pinned ones sit before Copy link; a 4th pin makes the third place a puzzle and moves nothing",
+           requires: [.shellDriver, .fixtures, .foreground, .realEngine]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      let system = try ctx.unwrap(app.extensions, "extensions")
+      let model = system.model
+      let savedLayout = app.preferences.buttonLayout
+      let savedScheme = app.preferences.colorScheme
+      defer {
+        app.preferences.buttonLayout = savedLayout
+        app.preferences.colorScheme = savedScheme
+        app.updatePalette()
+      }
+      app.preferences.buttonLayout = .standard
+      let ids = try await ctx.workspace(d, "Reading", tree: [("a", [])], urls: [try ctx.fixture("/nav/a.html")])
+      let wsID = try ctx.unwrap(UUID(uuidString: ids.ws), "workspace id")
+      await d.e2eSelectWorkspace(id: ids.ws)
+      let tabID = try ctx.unwrap(UUID(uuidString: ids["a"]), "tab id")
+      let tab = try ctx.unwrap(app.library.tab(withID: tabID), "tab")
+      try await ctx.clickSettledRow(d, w, ids["a"])
+      try await ctx.waitUntil("the page loaded", timeout: 10) { tab.liveState.loadState == .loaded(nil) }
+
+      let made = [try await ctx.probeExtension(),
+                  try await Self.madeExtension(ctx, name: "Reading List", symbol: "bookmark.fill", color: .systemOrange),
+                  try await Self.madeExtension(ctx, name: "Password Keeper", symbol: "key.fill", color: .systemBlue),
+                  try await Self.madeExtension(ctx, name: "Night Owl", symbol: "moon.fill", color: .systemPurple),
+                  try await Self.madeExtension(ctx, name: "Clip Notes", symbol: "paperclip", color: .systemGreen)]
+      for info in made {
+        try await ctx.waitUntil("Dew lists \(info.name)", timeout: 10) { model.installed.contains { $0.id == info.id } }
+        model.setPinned(info.id, in: wsID, pinned: false)
+      }
+      ctx.onCleanup {
+        if system.popup != nil { system.closePopup() }
+        for info in made { model.setPinned(info.id, in: wsID, pinned: false) }
+      }
+      @MainActor func frame(_ id: String) -> NSRect? { E2EViewFrames.frame(id, in: w) }
+      @MainActor func icon(_ id: String) -> NSRect? { frame("extension.pinned.\(ids.ws).\(id)") }
+      let puzzleID = "extension.overflow.\(ids.ws)"
+      // The pointer off the bars: no hover (reload hidden), no tooltip.
+      await E2EInput.hover(to: NSPoint(x: w.frame.width / 2, y: w.frame.height / 2), in: w)
+
+      @MainActor func captureBoth(_ name: String) async {
+        for scheme in [ColorSchemeSetting.light, .dark] {
+          app.preferences.colorScheme = scheme
+          app.updatePalette()
+          await ctx.sleep(0.8)
+          _ = ctx.capture(w, "topbar-extensions-\(name)-\(scheme.rawValue)")
+        }
+      }
+
+      // Ask Dew after the sidebar button, on its row (Dew's own buttons).
+      if let dewAgent = UIAnchors.visibleFrame("topbar.dewAgent", in: w), let toggle = UIAnchors.visibleFrame("topbar.sidebarToggle", in: w) {
+        ctx.expect(dewAgent.minX >= toggle.maxX - 0.5 && abs(dewAgent.midY - toggle.midY) < 2, "Ask Dew after the sidebar button",
+                   "\(dewAgent) / \(toggle)")
+      } else {
+        ctx.log("Ask Dew or the sidebar button not drawn (Ask Dew off here?)")
+      }
+
+      // Three pinned: each its icon, the first nearest Copy link, all between the title and Copy link.
+      for info in made.prefix(3) { model.setPinned(info.id, in: wsID, pinned: true) }
+      let three = model.pinnedExtensions(in: wsID).map(\.id)
+      try ctx.require(three.count == 3, "three pinned", "\(three)")
+      try await ctx.waitUntil("three icons in the pill", timeout: 5) { three.allSatisfy { icon($0) != nil } }
+      await ctx.sleep(0.4)
+      let link = try ctx.unwrap(frame("topbar.button.link"), "Copy link")
+      let title = try ctx.unwrap(frame("topbar.title.\(tabID.uuidString)"), "the title")
+      let slots = try three.map { try ctx.unwrap(icon($0), "icon of \($0)") }
+      ctx.expect(slots[0].maxX <= link.minX + 0.5 && slots[1].maxX <= slots[0].minX + 0.5 && slots[2].maxX <= slots[1].minX + 0.5,
+                 "right to left from Copy link, the first pinned nearest it", "\(slots) link \(link)")
+      ctx.expect(slots.allSatisfy { $0.minX >= title.maxX && abs($0.midY - link.midY) < 2 }, "in the pill, after the title",
+                 "\(slots) title \(title)")
+      ctx.expect(frame(puzzleID) == nil, "no puzzle with three")
+      await captureBoth("3")
+
+      // A 4th: the third place becomes the puzzle; the first two stay exactly where they were; no icon is added.
+      model.setPinned(made[3].id, in: wsID, pinned: true)
+      let four = model.pinnedExtensions(in: wsID).map(\.id)
+      ctx.expect(Array(four.prefix(3)) == three, "the 4th pinned goes last", "\(four)")
+      try await ctx.waitUntil("the puzzle in the third place", timeout: 5) { frame(puzzleID) != nil && icon(four[2]) == nil }
+      await ctx.sleep(0.4)
+      let puzzle = try ctx.unwrap(frame(puzzleID), "the puzzle")
+      ctx.expect(abs(puzzle.minX - slots[2].minX) < 0.5, "the puzzle where the third icon was", "\(puzzle) vs \(slots[2])")
+      for (k, id) in four.prefix(2).enumerated() {
+        let now = try ctx.unwrap(icon(id), "icon of \(id)")
+        ctx.expect(abs(now.minX - slots[k].minX) < 0.5, "pinned \(k + 1) didn't move", "\(now) vs \(slots[k])")
+      }
+      ctx.expect(icon(four[3]) == nil, "the 4th has no icon of its own in the bar")
+      ctx.expect(abs((frame("topbar.button.link")?.minX ?? 0) - link.minX) < 0.5, "Copy link didn't move")
+      await captureBoth("4")
+
+      // A 5th: still three places, the puzzle where it was.
+      model.setPinned(made[4].id, in: wsID, pinned: true)
+      let five = model.pinnedExtensions(in: wsID).map(\.id)
+      ctx.expect(Array(five.prefix(4)) == four, "the 5th pinned goes last", "\(five)")
+      await ctx.sleep(0.6)
+      ctx.expect(frame(puzzleID).map { abs($0.minX - puzzle.minX) < 0.5 } ?? false, "the puzzle stays put with a 5th")
+      ctx.expect(abs((frame("topbar.button.link")?.minX ?? 0) - link.minX) < 0.5, "Copy link stays put with a 5th")
+
+      // The puzzle's dropdown: the 3rd, 4th and 5th as tiles, no title, no "+".
+      @MainActor func openDropdown() async throws {
+        await E2EInput.hover(to: NSPoint(x: puzzle.midX, y: puzzle.midY), in: w)
+        await ctx.sleep(0.2)
+        await E2EInput.click(at: NSPoint(x: puzzle.midX, y: puzzle.midY), in: w)
+        try await ctx.waitUntil("the dropdown with the 3rd, 4th and 5th", timeout: 3) {
+          five.dropFirst(2).allSatisfy { windowShowing("workspaceSettings.extension.\($0)") != nil }
+        }
+        await ctx.sleep(0.4)
+      }
+      try await openDropdown()
+      ctx.expect(windowShowing("workspaceSettings.extension.\(five[0])") == nil, "the ones in the bar aren't in it")
+      ctx.expect(windowShowing("workspaceSettings.addExtension") == nil, "no + in it")
+      if let list = windowShowing("extension.overflow.list") { _ = ctx.capture(list.0, "topbar-extensions-dropdown") }
+      _ = ctx.capture(w, "topbar-extensions-dropdown-window")
+
+      // The 5th opened from its tile: its popup hangs from the puzzle.
+      let (tw, tile) = try ctx.unwrap(windowShowing("workspaceSettings.extension.\(five[4])"), "the 5th's tile")
+      await E2EInput.click(at: NSPoint(x: tile.midX, y: tile.midY), in: tw)
+      try await ctx.waitUntil("the 5th's popup hangs from the puzzle", timeout: 10) {
+        guard system.popup?.extensionID == five[4], let card = frame("extension.popover") else { return false }
+        return card.maxY <= puzzle.minY + 1 && puzzle.minY - card.maxY < 24 && card.minX <= puzzle.midX && puzzle.midX <= card.maxX
+      }
+      await ctx.sleep(0.4)
+      _ = ctx.capture(w, "topbar-extensions-popup-from-puzzle")
+      system.closePopup()
+      try await ctx.waitUntil("the popup closes", timeout: 3) { system.popup == nil }
+
+      // Unpinned from the dropdown: the puzzle goes, the 3rd is back in its place.
+      try await openDropdown()
+      for id in [five[4], five[3]] {
+        let (pw, badge) = try ctx.unwrap(windowShowing("workspaceSettings.extensionPin.\(id)"), "a pin badge")
+        await E2EInput.click(at: NSPoint(x: badge.midX, y: badge.midY), in: pw)
+        try await ctx.waitUntil("the badge unpins it", timeout: 3) { !model.isPinned(id, in: wsID) }
+      }
+      try await ctx.waitUntil("the puzzle goes, the 3rd icon is back", timeout: 3) { frame(puzzleID) == nil && icon(four[2]) != nil }
+      let back = try ctx.unwrap(icon(four[2]), "the 3rd's icon")
+      ctx.expect(abs(back.minX - slots[2].minX) < 0.5, "the 3rd back in its place", "\(back) vs \(slots[2])")
+    }
+
+    // A switch between two workspaces that pin the same extensions: the icons, the puzzle and its dropdown are the front
+    // workspace's (their popups hang from them, their badges unpin there), never the one switched away from.
+    s.test("topbar extensions: two workspaces pinning the same ones; after a switch the icons and the puzzle act on the one in front",
+           requires: [.shellDriver, .fixtures, .foreground, .realEngine]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      let system = try ctx.unwrap(app.extensions, "extensions")
+      let model = system.model
+      let savedLayout = app.preferences.buttonLayout
+      defer { app.preferences.buttonLayout = savedLayout }
+      app.preferences.buttonLayout = .standard
+      let a = try await ctx.workspace(d, "Pins A", tree: [("a", [])], urls: [try ctx.fixture("/nav/a.html")])
+      let b = try await ctx.workspace(d, "Pins B", tree: [("b", [])], urls: [try ctx.fixture("/nav/a.html")])
+      let wsA = try ctx.unwrap(UUID(uuidString: a.ws), "A's id")
+      let wsB = try ctx.unwrap(UUID(uuidString: b.ws), "B's id")
+      let made = [try await ctx.probeExtension(),
+                  try await Self.madeExtension(ctx, name: "Reading List", symbol: "bookmark.fill", color: .systemOrange),
+                  try await Self.madeExtension(ctx, name: "Password Keeper", symbol: "key.fill", color: .systemBlue),
+                  try await Self.madeExtension(ctx, name: "Night Owl", symbol: "moon.fill", color: .systemPurple)]
+      for info in made {
+        try await ctx.waitUntil("Dew lists \(info.name)", timeout: 10) { model.installed.contains { $0.id == info.id } }
+        for ws in [wsA, wsB] { model.setPinned(info.id, in: ws, pinned: false) }
+      }
+      ctx.onCleanup {
+        if system.popup != nil { system.closePopup() }
+        for info in made { for ws in [wsA, wsB] { model.setPinned(info.id, in: ws, pinned: false) } }
+      }
+      @MainActor func frame(_ id: String) -> NSRect? { E2EViewFrames.frame(id, in: w) }
+      @MainActor func icon(_ ws: String, _ id: String) -> NSRect? { frame("extension.pinned.\(ws).\(id)") }
+      @MainActor func puzzle(_ ws: String) -> NSRect? { frame("extension.overflow.\(ws)") }
+      @MainActor func middle(_ r: NSRect) -> NSPoint { NSPoint(x: r.midX, y: r.midY) }
+      @MainActor func front(_ t: E2ETree, _ name: String) async throws {
+        await d.e2eSelectWorkspace(id: t.ws)
+        try await ctx.waitUntil("\(name)'s workspace in front", timeout: 3) { d.e2eCurrentWorkspaceID() == t.ws }
+        try await ctx.clickSettledRow(d, w, t[name])
+        let tab = try ctx.unwrap(UUID(uuidString: t[name]).flatMap { app.library.tab(withID: $0) }, "page \(name)")
+        try await ctx.waitUntil("page \(name) loaded", timeout: 10) { tab.liveState.loadState == .loaded(nil) }
+        // The pointer off the bars: no hover, no tooltip.
+        await E2EInput.hover(to: NSPoint(x: w.frame.width / 2, y: w.frame.height / 2), in: w)
+      }
+      /// `id`'s popup is open for B and hangs from `anchor`; then it closes.
+      @MainActor func popupHangs(from anchor: NSRect, _ id: String, _ what: String) async throws {
+        try await ctx.waitUntil("\(id)'s popup is B's and hangs from \(what)", timeout: 10) {
+          guard system.popup?.extensionID == id, system.popup?.workspaceID == wsB, let card = frame("extension.popover") else { return false }
+          return card.maxY <= anchor.minY + 1 && anchor.minY - card.maxY < 24 && card.minX <= anchor.midX && anchor.midX <= card.maxX
+        }
+        system.closePopup()
+        try await ctx.waitUntil("the popup closes", timeout: 3) { system.popup == nil }
+      }
+
+      // The same one pinned in both: after the switch the icon is B's, and its popup is B's, hanging from it.
+      let shared = made[0].id
+      for ws in [wsA, wsB] { model.setPinned(shared, in: ws, pinned: true) }
+      try await front(a, "a")
+      try await ctx.waitUntil("A's icon", timeout: 5) { icon(a.ws, shared) != nil }
+      try await front(b, "b")
+      try await ctx.waitUntil("B's icon, none of A's", timeout: 5) { icon(b.ws, shared) != nil && icon(a.ws, shared) == nil }
+      await ctx.sleep(0.4)
+      let sharedIcon = try ctx.unwrap(icon(b.ws, shared), "B's icon")
+      await E2EInput.click(at: middle(sharedIcon), in: w)
+      try await popupHangs(from: sharedIcon, shared, "B's icon")
+
+      // Four pinned in each: the three on everywhere (one pin list for all workspaces), then one on in that workspace only
+      // (A's Night Owl, B's Clip Notes), so each puzzle holds the third and its own. After the switch the puzzle and the
+      // icons are B's.
+      let ownA = made[3].id
+      let ownB = try await Self.madeExtension(ctx, name: "Clip Notes", symbol: "paperclip", color: .systemGreen).id
+      try await ctx.waitUntil("Dew lists Clip Notes", timeout: 10) { model.installed.contains { $0.id == ownB } }
+      model.setPinned(ownA, in: wsA, pinned: false)
+      model.setPinned(ownB, in: wsB, pinned: false)
+      model.enableInWorkspace(ownA, workspace: wsA)
+      model.enableInWorkspace(ownB, workspace: wsB)
+      ctx.onCleanup {
+        for (id, ws) in [(ownA, wsA), (ownB, wsB)] {
+          model.setPinned(id, in: ws, pinned: false)
+          model.move(id, to: .global, from: ws)
+        }
+      }
+      for info in made[1...2] { model.setPinned(info.id, in: wsB, pinned: true) }
+      model.setPinned(ownA, in: wsA, pinned: true)
+      model.setPinned(ownB, in: wsB, pinned: true)
+      let everywhere = made.prefix(3).map(\.id)
+      let fourA = model.pinnedExtensions(in: wsA).map(\.id), four = model.pinnedExtensions(in: wsB).map(\.id)
+      try ctx.require(fourA == everywhere + [ownA] && four == everywhere + [ownB], "the same three, then each its own",
+                      "A \(fourA) / B \(four)")
+      try await front(a, "a")
+      try await ctx.waitUntil("A's puzzle", timeout: 5) { puzzle(a.ws) != nil }
+      try await front(b, "b")
+      try await ctx.waitUntil("B's puzzle and icons, none of A's", timeout: 5) {
+        puzzle(b.ws) != nil && puzzle(a.ws) == nil && four.prefix(2).allSatisfy { icon(b.ws, $0) != nil && icon(a.ws, $0) == nil }
+      }
+      await ctx.sleep(0.4)
+      let bPuzzle = try ctx.unwrap(puzzle(b.ws), "B's puzzle")
+      let second = try ctx.unwrap(icon(b.ws, four[1]), "B's 2nd icon")
+      await E2EInput.click(at: middle(second), in: w)
+      try await popupHangs(from: second, four[1], "B's 2nd icon")
+
+      @MainActor func openDropdown() async throws {
+        await E2EInput.hover(to: middle(bPuzzle), in: w)
+        await ctx.sleep(0.2)
+        await E2EInput.click(at: middle(bPuzzle), in: w)
+        try await ctx.waitUntil("B's dropdown with the 3rd and B's own", timeout: 3) {
+          four.dropFirst(2).allSatisfy { windowShowing("workspaceSettings.extension.\($0)") != nil }
+        }
+        await ctx.sleep(0.4)
+        ctx.expect(windowShowing("workspaceSettings.extension.\(ownA)") == nil, "A's own isn't in B's dropdown")
+      }
+      // B's own from its dropdown: its popup is B's, hanging from B's puzzle.
+      try await openDropdown()
+      let (tw, tile) = try ctx.unwrap(windowShowing("workspaceSettings.extension.\(ownB)"), "B's own tile")
+      await E2EInput.click(at: middle(tile), in: tw)
+      try await popupHangs(from: bPuzzle, ownB, "B's puzzle")
+
+      // Its badge unpins it in B (a tile acting on A would unpin nothing): B's puzzle goes and its 3rd icon comes; A keeps
+      // its own pinned and its puzzle.
+      try await openDropdown()
+      let (pw, badge) = try ctx.unwrap(windowShowing("workspaceSettings.extensionPin.\(ownB)"), "B's own pin badge")
+      await E2EInput.click(at: middle(badge), in: pw)
+      try await ctx.waitUntil("the badge unpins it in B", timeout: 3) { !model.isPinned(ownB, in: wsB) }
+      ctx.expect(model.isPinned(ownA, in: wsA) && model.pinnedExtensions(in: wsA).map(\.id) == fourA, "A's pins as they were")
+      try await ctx.waitUntil("B's puzzle goes, its 3rd icon comes", timeout: 3) { puzzle(b.ws) == nil && icon(b.ws, four[2]) != nil }
+      try await front(a, "a")
+      try await ctx.waitUntil("A's puzzle back, none of B's", timeout: 5) {
+        puzzle(a.ws) != nil && icon(a.ws, fourA[2]) == nil && icon(b.ws, fourA[0]) == nil
+      }
+    }
+
+    // An extension's badge in the pill (Bitwarden's "1", say): it
+    // hangs over the icon's bottom-right corner as Chrome's, whole (no edge of it cut off by its button), in the colour
+    // the extension set and its text colour (else white or black, whichever reads), its text in the middle; light and dark.
+    s.test("topbar extensions: a pinned extension's badge shows whole over its icon's corner, in the extension's colours, light and dark",
+           requires: [.shellDriver, .fixtures, .realEngine]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      let system = try ctx.unwrap(app.extensions, "extensions")
+      let model = system.model
+      if !system.controller.reportsActionChanges {
+        try ctx.envBlocked("this engine doesn't read extensions' action state (no Chromium patch 0013)")
+      }
+      let savedLayout = app.preferences.buttonLayout
+      let savedScheme = app.preferences.colorScheme
+      defer {
+        app.preferences.buttonLayout = savedLayout
+        app.preferences.colorScheme = savedScheme
+        app.updatePalette()
+      }
+      app.preferences.buttonLayout = .standard
+      let ids = try await ctx.workspace(d, "Badge", tree: [("a", [])], urls: [try ctx.fixture("/extension/page.html", ["tab": "badge"])])
+      let wsID = try ctx.unwrap(UUID(uuidString: ids.ws), "workspace id")
+      await d.e2eSelectWorkspace(id: ids.ws)
+      try await ctx.clickSettledRow(d, w, ids["a"])
+      let page = try ctx.unwrap(d.e2eBrowser(tabID: ids["a"]), "the page's browser")
+      _ = try await ctx.waitForJS(page, "window.__result && window.__result.csRan && window.__result.csResponse && true", timeout: 15)
+      let probe = try await ctx.probeExtension()
+      try await ctx.waitUntil("Dew lists the probe", timeout: 10) { model.info(probe.id) != nil }
+      model.setPinned(probe.id, in: wsID, pinned: true)
+      ctx.onCleanup { model.setPinned(probe.id, in: wsID, pinned: false) }
+      let buttonID = "extension.pinned.\(ids.ws).\(probe.id)"
+      let badgeID = "extension.badge.\(ids.ws).\(probe.id)"
+      try await ctx.waitUntil("the probe's icon in the pill", timeout: 5) { E2EViewFrames.frame(buttonID, in: w) != nil }
+      // The pointer off the bars: no hover fill under the badge.
+      await E2EInput.hover(to: NSPoint(x: w.frame.width / 2, y: w.frame.height / 2), in: w)
+
+      /// Bitwarden's own dark slate: a colour no default is.
+      let slate = E2ECapture.Pixel(hex: "#294e5f")
+      @MainActor func check(_ text: String, ink: E2ECapture.Pixel, _ name: String) async throws {
+        try await ctx.waitUntil("badge \"\(text)\" on the icon", timeout: 5) {
+          system.actionAppearance(probe.id, in: wsID)?.badgeText == text && E2EViewFrames.frame(badgeID, in: w) != nil
+        }
+        for scheme in [ColorSchemeSetting.light, .dark] {
+          app.preferences.colorScheme = scheme
+          app.updatePalette()
+          await ctx.sleep(0.8)
+          let what = "\"\(text)\" (\(scheme.rawValue))"
+          let button = try ctx.unwrap(E2EViewFrames.frame(buttonID, in: w), "the icon's button")
+          let badge = try ctx.unwrap(E2EViewFrames.frame(badgeID, in: w), "the badge")
+          let image = try ctx.unwrap(E2ECapture.windowImage(w), "a capture of the window")
+          Self.attachCrop(ctx, image, w, button.insetBy(dx: -30, dy: -6), "topbar-extension-badge-\(name)-\(scheme.rawValue)")
+          // Window coordinates, bottom-left origin: the 17 pt icon is centred in its button.
+          let frames = "badge \(badge), button \(button)"
+          ctx.expect(abs(badge.maxX - (button.midX + 8.5 + 5)) <= 0.5, "badge \(what) ends 5 pt past the icon's right edge", frames)
+          ctx.expect(abs(badge.midY - (button.midY - 8.5)) <= 1, "badge \(what) centred on the icon's bottom edge", frames)
+          ctx.expect(badge.width >= 11.5 && badge.height >= 10.5, "badge \(what) at least 12 × 11 pt", frames)
+          let pixels = try ctx.unwrap(E2ERegion(image, w, badge.insetBy(dx: -2, dy: -2)), "the badge's pixels")
+          // Its fill at each edge's middle, just inside: what its button cut off shows the bar instead.
+          let edges: [(String, NSPoint)] = [("left", NSPoint(x: badge.minX + 1.25, y: badge.midY)),
+                                            ("right", NSPoint(x: badge.maxX - 1.25, y: badge.midY)),
+                                            ("top", NSPoint(x: badge.midX, y: badge.maxY - 1.25)),
+                                            ("bottom", NSPoint(x: badge.midX, y: badge.minY + 1.25))]
+          for (edge, point) in edges {
+            let p = pixels.pixel(at: point)
+            ctx.expect(p.map { $0.close(to: slate, tolerance: 24) } ?? false,
+                       "badge \(what): its \(edge) edge is the extension's colour, not cut off", "\(p.map(\.description) ?? "nil") vs \(slate), \(frames)")
+          }
+          // Its text: the pixels nearer the text colour than the fill, in the text colour, in the badge's middle.
+          let inked = pixels.pixels(in: badge.insetBy(dx: 1, dy: 1)).filter { Self.distance($0.1, ink) < Self.distance($0.1, slate) }
+          let strongest = inked.min { Self.distance($0.1, ink) < Self.distance($1.1, ink) }
+          ctx.expect(inked.count >= 3 && strongest.map { Self.distance($0.1, ink) <= 60 } == true,
+                     "badge \(what): its text in \(ink)", "\(inked.count) pixels, nearest \(strongest.map { $0.1.description } ?? "none")")
+          if !inked.isEmpty {
+            let cx = inked.map(\.0.x).reduce(0, +) / CGFloat(inked.count)
+            let cy = inked.map(\.0.y).reduce(0, +) / CGFloat(inked.count)
+            ctx.expect(abs(cx - badge.midX) <= 1.5 && abs(cy - badge.midY) <= 1.5, "badge \(what): its text in its middle",
+                       "text centre (\(cx), \(cy)), \(frames)")
+          }
+        }
+      }
+
+      // Bitwarden's login count: one character on its own dark slate, the text left to Dew (white reads on it).
+      _ = try await Self.setProbeAction(ctx, page, badge: "1", color: "#294e5f")
+      try await check("1", ink: E2ECapture.Pixel(hex: "#ffffff"), "one")
+      // Its own text colour too, and two characters growing leftward from the same right end.
+      _ = try await Self.setProbeAction(ctx, page, badge: "12", textColor: "#ffeb3b")
+      try await check("12", ink: E2ECapture.Pixel(hex: "#ffeb3b"), "two")
+    }
+  }
+
+  /// An unpacked extension written to a temporary folder: a manifest with an action, and its icon, `symbol` in white on a
+  /// rounded `color` square.
+  @MainActor static func madeExtension(_ ctx: E2EContext, name: String, symbol: String, color: NSColor) async throws -> ExtensionInfo {
+    let engine = ctx.engine
+    await engine.extensions.refresh()
+    if let e = engine.extensions.installed.first(where: { $0.name == name }) { return e }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dew-e2e-ext-\(symbol)-\(UUID().uuidString.prefix(6))")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let manifest = """
+      {"manifest_version": 3, "name": "\(name)", "version": "1.0",
+       "icons": {"128": "icon128.png"},
+       "action": {"default_title": "\(name)", "default_icon": {"128": "icon128.png"}, "default_popup": "popup.html"}}
+      """
+    try manifest.write(to: dir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+    try "<!doctype html><body style=\"width:220px;height:120px;font:13px system-ui;padding:12px\">\(name)</body>"
+      .write(to: dir.appendingPathComponent("popup.html"), atomically: true, encoding: .utf8)
+    let size = 128
+    let rep = try ctx.unwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
+                                              samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                              bytesPerRow: 0, bitsPerPixel: 0), "icon bitmap")
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    let rect = NSRect(x: 0, y: 0, width: size, height: size)
+    color.setFill()
+    NSBezierPath(roundedRect: rect.insetBy(dx: 8, dy: 8), xRadius: 28, yRadius: 28).fill()
+    let config = NSImage.SymbolConfiguration(pointSize: 64, weight: .semibold).applying(.init(paletteColors: [.white]))
+    if let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+      let g = glyph.size
+      glyph.draw(in: NSRect(x: (CGFloat(size) - g.width) / 2, y: (CGFloat(size) - g.height) / 2, width: g.width, height: g.height))
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    try ctx.unwrap(rep.representation(using: .png, properties: [:]), "icon png").write(to: dir.appendingPathComponent("icon128.png"))
+    let id = try await engine.extensions.loadUnpacked(at: dir)
+    await engine.extensions.refresh()
+    return try ctx.unwrap(engine.extensions.installed.first { $0.id == id }, "\(name) loaded (\(id))")
+  }
+
+  /// Asks the probe's service worker (through its content script on `page`) for this page's badge and its colours
+  /// (`chrome.action.setBadgeText` / `setBadgeBackgroundColor` / `setBadgeTextColor`, scope 'tab').
+  @MainActor static func setProbeAction(_ ctx: E2EContext, _ page: any BrowserHandle, badge: String, color: String? = nil,
+                                        textColor: String? = nil) async throws -> JSONValue {
+    func js(_ v: String?) -> String { v.map { "'\($0)'" } ?? "undefined" }
+    _ = try await ctx.js(page, """
+      (document.documentElement.removeAttribute('data-dewprobe-action'),
+       window.postMessage({type: 'dewprobe-request', what: 'action', scope: 'tab', badge: \(js(badge)), color: \(js(color)),
+                           textColor: \(js(textColor))}, '*'), true)
+      """)
+    let r = try await ctx.waitForJS(page, "document.documentElement.getAttribute('data-dewprobe-action') && JSON.parse(document.documentElement.getAttribute('data-dewprobe-action'))", timeout: 10)
+    try ctx.require(r["error"].string == nil, "chrome.action calls succeeded", r["error"].string ?? "")
+    return r
+  }
+
+  /// `rect` (window coordinates) cut out of a window capture, kept as a PNG.
+  @MainActor static func attachCrop(_ ctx: E2EContext, _ image: CGImage, _ w: NSWindow, _ rect: NSRect, _ name: String) {
+    if let crop = E2ERegion.crop(image, w, rect), let png = E2ECapture.pngData(crop) { ctx.attach(png, name: E2EContext.slug(name) + ".png") }
+  }
+
+  /// The largest channel difference.
+  static func distance(_ a: E2ECapture.Pixel, _ b: E2ECapture.Pixel) -> Int { max(abs(a.r - b.r), abs(a.g - b.g), abs(a.b - b.b)) }
+}

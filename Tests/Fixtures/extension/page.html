@@ -1,0 +1,38 @@
+<!doctype html>
+<html data-fixture="extension.page">
+<head>
+<meta charset="utf-8">
+<title>Extension test page</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Extension test page</h1>
+<p>Load <code>Tests/Fixtures/extension/probe</code> (unpacked). Its content script marks this page, the popup reports <code>tabs.query({active:true,currentWindow:true})</code>.</p>
+<div class="row"><button id="probe">Ask extension (tabs.query / sendMessage / executeScript)</button></div>
+<p id="sel">Select this sentence for the context-menu test.</p>
+<pre id="state"></pre>
+<div id="log"></div>
+<script>
+(function () {
+  const root = document.documentElement;
+  function readAttr(name) { const v = root.getAttribute('data-dewprobe-' + name); try { return v ? JSON.parse(v) : null; } catch (e) { return v; } }
+  function refresh() {
+    F.report('csRan', root.getAttribute('data-dewprobe') === 'cs-ran');
+    F.report('csResponse', readAttr('resp'));
+    const popup = readAttr('popup'); if (popup) F.report('popupResult', popup);
+    const probe = readAttr('probe'); if (probe) F.report('probe', probe);
+    const cm = readAttr('contextmenu'); if (cm) F.report('contextMenu', cm);
+    document.getElementById('state').textContent = JSON.stringify(window.__result, null, 1);
+  }
+  window.addEventListener('message', function (e) { if (e.data && e.data.source === 'dewprobe') { F.log('ext', e.data.name); refresh(); } });
+  document.getElementById('probe').onclick = function () { window.postMessage({type: 'dewprobe-request', what: 'probe'}, '*'); };
+  setInterval(refresh, 500);
+  refresh();
+  if (F.params.get('auto') === '1') setTimeout(function () { window.postMessage({type: 'dewprobe-request', what: 'probe'}, '*'); }, 300);
+  F.ready();
+})();
+</script>
+</body>
+</html>

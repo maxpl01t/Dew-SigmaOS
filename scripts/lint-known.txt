@@ -1,0 +1,11 @@
+# Findings main has on purpose until their own fix lands (scripts/lint.py): `<path from Sources>: <code line, trimmed>`.
+# They print as "known" on every run and don't fail it. Take a line off when its fix lands; lint notes a line that
+# matches nothing any more. One entry per finding: list a repeated line once per copy.
+
+
+# Rule 12 (the right panel opens and closes outside an animated transaction): the same hazard as ⌘→'s lost closes on
+# macOS 26, kept on purpose where it lost nothing there (measured on the macOS 26 VM, 2026-11-28): an extension's side
+# panel and its docked popup showing and hiding.
+DewApp/AppDelegate.swift: withAppAnimation(.fastSnap) {
+DewApp/AppDelegate.swift: withAppAnimation(.fastSnap) { previous.rightPanel.hideExtensionSidePanel() }
+DewApp/AppDelegate.swift: withAppAnimation(.fastSnap) { active.rightPanel.showExtensionSidePanel(id) }

@@ -1,0 +1,31 @@
+<!doctype html>
+<html data-fixture="focus.autofocus">
+<head>
+<meta charset="utf-8">
+<title>Autofocus</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Autofocus search box (Google-style)</h1>
+<input id="search" autofocus placeholder="Search…" style="width:420px;height:32px">
+<p>Single-key Dew shortcuts must keep working after this page loads (the app blocks autofocus until the user interacts).</p>
+<div id="log"></div>
+<script>
+(function () {
+  function active() { const a = document.activeElement; return a ? (a.id || a.tagName.toLowerCase()) : null; }
+  F.report('activeAtLoad', active());
+  document.addEventListener('focusin', function (e) { F.log('focusin', e.target.id || e.target.tagName); F.report('active', active()); });
+  document.addEventListener('focusout', function (e) { F.log('focusout', e.target.id || e.target.tagName); setTimeout(function () { F.report('active', active()); }, 0); });
+  const keys = [];
+  document.addEventListener('keydown', function (e) { keys.push(e.key); F.report('keys', keys.slice(-50)); });
+  document.getElementById('search').addEventListener('input', function (e) { F.report('value', e.target.value); });
+  // Late programmatic focus (some sites focus after load).
+  setTimeout(function () { document.getElementById('search').focus(); F.report('lateFocusAttempted', true); F.report('activeAfterLateFocus', active()); }, Number(F.params.get('late') || 600));
+  window.addEventListener('load', function () { F.report('activeAtOnload', active()); });
+  F.ready();
+})();
+</script>
+</body>
+</html>

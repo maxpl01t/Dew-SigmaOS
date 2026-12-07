@@ -1,0 +1,11 @@
+/* Shared look for fixture pages: large, predictable hit targets for synthetic input. */
+html, body { margin: 0; font: 15px/1.4 -apple-system, system-ui, sans-serif; color: #1b1b1f; background: #fff; }
+body { padding: 16px 20px; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+button, .btn { display: inline-block; min-width: 160px; height: 36px; margin: 4px 8px 4px 0; padding: 0 14px; font: inherit;
+  border: 1px solid #8a8aa0; border-radius: 8px; background: #f3f3f8; cursor: pointer; text-decoration: none; color: inherit; line-height: 34px; text-align: center; }
+a { color: #3b3bd6; }
+input, textarea, select { font: inherit; padding: 6px 8px; margin: 4px 0; }
+.row { margin: 8px 0; }
+#log { margin-top: 16px; font: 11px/1.35 ui-monospace, Menlo, monospace; color: #555; max-height: 240px; overflow: auto; border-top: 1px solid #ddd; padding-top: 6px; }
+.ok { color: #0a7f2e; } .bad { color: #b3261e; }

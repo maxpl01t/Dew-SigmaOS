@@ -1,0 +1,841 @@
+import XCTest
+@testable import DewCore
+
+/// Live sync's merge rules without I/O (`LiveSyncEngine`) and the records the model makes (`LiveSyncRecords`).
+@MainActor
+final class LiveSyncEngineTests: XCTestCase {
+  /// `LiveSyncEngine.receive`, then applied, as a sync does once it has every page.
+  private func receive(_ rows: [LiveRow], state: inout LiveSyncState) -> LiveApplyPlan {
+    let plan = LiveSyncEngine.receive(rows, state: &state)
+    LiveSyncEngine.applied(LiveApplyResult(), planned: Set(plan.upserts.keys).union(plan.deletes), local: [:], state: &state)
+    return plan
+  }
+
+  private let page = { (id: String) in LiveRecordKey(LiveSyncRecords.page, id) }
+
+  private func row(_ key: LiveRecordKey, seq: Int, device: String = "mac-b", fields: LiveFields, at time: Double) -> LiveRow {
+    LiveRow(collection: key.collection, id: key.id, seq: seq, device: device, fields: fields, times: fields.mapValues { _ in time })
+  }
+
+  func testDiffMakesCreatesPatchesAndDeletes() {
+    var state = LiveSyncState()
+    state.epoch = 0
+    let p1 = page("P1"), p2 = page("P2")
+    LiveSyncEngine.diff([p1: ["title": .string("One"), "order": .number(1)]], state: &state, now: 10)
+    XCTAssertEqual(state.pending[p1.string]?.create, true)
+    XCTAssertEqual(LiveSyncEngine.changes(state).first?.set?["title"], [.string("One"), .number(10)])
+
+    // The server confirms it: nothing pending.
+    _ = receive([LiveRow(collection: "page", id: "P1", seq: 1, device: "mac-a", fields: ["title": .string("One"), "order": .number(1)],
+                                        times: ["title": 10, "order": 10])], state: &state)
+    XCTAssertFalse(state.hasPending)
+
+    // A rename is a patch of that field only; a page that goes is a delete; one made and gone before a push is nothing.
+    LiveSyncEngine.diff([p1: ["title": .string("Uno"), "order": .number(1)], p2: ["title": .string("Two")]], state: &state, now: 20)
+    XCTAssertEqual(state.pending[p1.string]?.fields.keys.sorted(), ["title"])
+    XCTAssertEqual(state.pending[p1.string]?.create, false)
+    XCTAssertEqual(LiveSyncEngine.diff([p1: nil, p2: nil], state: &state, now: 30), [p1.string, p2.string], "the keys whose state changed")
+    XCTAssertEqual(state.pending[p1.string]?.delete, 30)
+    XCTAssertNil(state.pending[p2.string])
+    XCTAssertEqual(LiveSyncEngine.changes(state), [LiveChange(collection: "page", id: "P1", delete: 30)])
+  }
+
+  func testAFieldKeepsItsTimeUntilItsValueChangesAgain() {
+    var state = LiveSyncState()
+    let p1 = page("P1")
+    LiveSyncEngine.diff([p1: ["title": .string("A")]], state: &state, now: 10)
+    LiveSyncEngine.diff([p1: ["title": .string("A")]], state: &state, now: 20)
+    XCTAssertEqual(state.pending[p1.string]?.fields["title"]?.time, 10, "the time it first had that value")
+    LiveSyncEngine.diff([p1: ["title": .string("B")]], state: &state, now: 30)
+    XCTAssertEqual(state.pending[p1.string]?.fields["title"], .init(value: .string("B"), time: 30))
+  }
+
+  func testPerFieldTheLaterTimeWins() {
+    var state = LiveSyncState()
+    let p1 = page("P1")
+    _ = receive([row(p1, seq: 1, fields: ["title": .string("Old"), "workspace": .string("W1")], at: 10)], state: &state)
+    // Renamed here at 50; the other Mac moved it at 40 and renamed it at 30 (older).
+    LiveSyncEngine.diff([p1: ["title": .string("Mine"), "workspace": .string("W1")]], state: &state, now: 50)
+    let plan = receive([LiveRow(collection: "page", id: "P1", seq: 2, device: "mac-b",
+                                               fields: ["title": .string("Theirs"), "workspace": .string("W2")], times: ["title": 30, "workspace": 40])],
+                                      state: &state)
+    XCTAssertEqual(plan.upserts[p1], ["workspace": .string("W2")], "the move applies; the older rename doesn't")
+    XCTAssertEqual(state.pending[p1.string]?.fields["title"]?.value, .string("Mine"), "the newer rename still goes up")
+
+    // The other Mac renames again, later: that wins here.
+    let later = receive([LiveRow(collection: "page", id: "P1", seq: 3, device: "mac-b",
+                                                fields: ["title": .string("Latest"), "workspace": .string("W2")], times: ["title": 60, "workspace": 40])],
+                                       state: &state)
+    XCTAssertEqual(later.upserts[p1]?["title"], .string("Latest"))
+    XCTAssertFalse(state.hasPending)
+  }
+
+  func testDeletesAndRecordsMadeAgain() {
+    var state = LiveSyncState()
+    let p1 = page("P1")
+    _ = receive([row(p1, seq: 1, fields: ["title": .string("Page")], at: 10)], state: &state)
+    // Deleted on the other Mac: it goes here.
+    var plan = receive([LiveRow(collection: "page", id: "P1", seq: 2, device: "mac-b", deleted: true, deletedAt: 20)], state: &state)
+    XCTAssertEqual(plan.deletes, [p1])
+
+    // Made again here after the delete (undo): it stays and goes up as a whole record.
+    LiveSyncEngine.diff([p1: ["title": .string("Page")]], state: &state, now: 30)
+    XCTAssertEqual(state.pending[p1.string]?.create, true)
+    plan = receive([LiveRow(collection: "page", id: "P1", seq: 2, device: "mac-b", deleted: true, deletedAt: 20)], state: &state)
+    XCTAssertTrue(plan.isEmpty)
+    XCTAssertNotNil(state.pending[p1.string])
+
+    // Deleted here at 40, but the other Mac edited it at 50: it comes back.
+    var other = LiveSyncState()
+    _ = receive([row(p1, seq: 1, fields: ["title": .string("Page")], at: 10)], state: &other)
+    LiveSyncEngine.diffAll([:], collections: [LiveSyncRecords.page], state: &other, now: 40)
+    plan = receive([row(p1, seq: 2, fields: ["title": .string("Edited")], at: 50)], state: &other)
+    XCTAssertEqual(plan.upserts[p1], ["title": .string("Edited")])
+    XCTAssertFalse(other.hasPending)
+  }
+
+  /// Closed here and brought back (Undo, Recent Pages) while the close was on its way up: the close's own row coming back
+  /// doesn't close the page again, whether it comes before or after the session store notes the page is back, and the
+  /// page goes up again as a whole record made after the delete (the server keeps the delete otherwise).
+  func testAPageBroughtBackWhileItsCloseIsOnItsWayUpStays() {
+    let p1 = page("P1")
+    let fields: LiveFields = ["title": .string("Page"), "order": .number(1)]
+    func closedAndSent() -> LiveSyncState {
+      var state = LiveSyncState()
+      _ = receive([row(p1, seq: 1, device: "mac-a", fields: fields, at: 10)], state: &state)
+      LiveSyncEngine.diff([p1: nil], state: &state, now: 20)
+      XCTAssertEqual(LiveSyncEngine.changes(state), [LiveChange(collection: "page", id: "P1", delete: 20)], "the close goes up")
+      XCTAssertEqual(LiveSyncEngine.markSent(LiveSyncEngine.changes(state), state: &state), [p1.string])
+      return state
+    }
+    // Back before the push sent the close: nothing goes up.
+    var unsent = LiveSyncState()
+    _ = receive([row(p1, seq: 1, device: "mac-a", fields: fields, at: 10)], state: &unsent)
+    LiveSyncEngine.diff([p1: nil], state: &unsent, now: 20)
+    LiveSyncEngine.diff([p1: fields], state: &unsent, now: 25)
+    XCTAssertFalse(unsent.hasPending, "a close undone before its push sends nothing")
+
+    let echo = LiveRow(collection: "page", id: "P1", seq: 2, device: "mac-a", deleted: true, deletedAt: 20)
+
+    // Back before the push's answer: the answer's row of the close leaves it.
+    var noted = closedAndSent()
+    LiveSyncEngine.diff([p1: fields], state: &noted, now: 25)
+    XCTAssertTrue(LiveSyncEngine.receive([echo], state: &noted).isEmpty, "the close's own row doesn't close it again")
+    XCTAssertEqual(noted.pending[p1.string]?.create, true, "it goes up again, whole")
+    XCTAssertGreaterThan(noted.pending[p1.string]?.fields.values.map(\.time).min() ?? 0, 20, "made after the delete")
+
+    // Back once the answer came, before it was applied: the session store's flush before applying keeps it.
+    var taken = closedAndSent()
+    _ = LiveSyncEngine.receive([echo], state: &taken)
+    LiveSyncEngine.diff([p1: fields], state: &taken, now: 25)
+    XCTAssertTrue(LiveSyncEngine.unappliedPlan(taken).deletes.isEmpty, "the close's own row isn't applied")
+    XCTAssertEqual(taken.pending[p1.string]?.create, true, "it goes up again, whole")
+    XCTAssertGreaterThan(taken.pending[p1.string]?.fields.values.map(\.time).min() ?? 0, 20, "made after the delete")
+
+    // Only a close of a page this Mac closed too. A join's (this Mac has no row yet) still applies, with the page changed
+    // here meanwhile: nobody pressed Undo.
+    var joining = LiveSyncState()
+    _ = LiveSyncEngine.receive([LiveRow(collection: "page", id: "P1", seq: 2, device: "mac-b", deleted: true, deletedAt: 20)], state: &joining)
+    LiveSyncEngine.diff([p1: ["title": .string("Changed here"), "order": .number(1)]], state: &joining, now: 25)
+    XCTAssertEqual(LiveSyncEngine.unappliedPlan(joining).deletes, [p1], "a join: the other Mac's close applies")
+    XCTAssertNotEqual(joining.pending[p1.string]?.create, true, "and nothing goes back up")
+    // Closed on both Macs, this one's close not sent yet, and brought back here before the other's row was applied: it
+    // comes back on both.
+    var both = LiveSyncState()
+    _ = receive([row(p1, seq: 1, device: "mac-a", fields: fields, at: 10)], state: &both)
+    LiveSyncEngine.diff([p1: nil], state: &both, now: 20)
+    _ = LiveSyncEngine.receive([LiveRow(collection: "page", id: "P1", seq: 2, device: "mac-b", deleted: true, deletedAt: 22)], state: &both)
+    LiveSyncEngine.diff([p1: fields], state: &both, now: 25)
+    XCTAssertTrue(LiveSyncEngine.unappliedPlan(both).deletes.isEmpty, "closed on both: Undo here keeps it")
+    XCTAssertEqual(both.pending[p1.string]?.create, true, "and it goes back up for the other Mac")
+    XCTAssertGreaterThan(both.pending[p1.string]?.fields.values.map(\.time).min() ?? 0, 22, "made after the other Mac's close")
+  }
+
+  func testAnOpenPagesFieldsAreHeldNotSentBack() {
+    var state = LiveSyncState()
+    let p1 = page("P1")
+    _ = receive([row(p1, seq: 1, fields: ["url": .string("https://a.example"), "title": .string("A")], at: 10)], state: &state)
+    // The page here kept its own URL (it's open).
+    let local: [LiveRecordKey: LiveFields] = [p1: ["url": .string("https://mine.example"), "title": .string("A")]]
+    var result = LiveApplyResult()
+    result.declined[p1] = ["url"]
+    LiveSyncEngine.applied(result, planned: [p1], local: local, state: &state)
+    LiveSyncEngine.diff(local.mapValues(Optional.some), state: &state, now: 20)
+    XCTAssertFalse(state.hasPending, "not sent back")
+    // It navigates: the new URL goes.
+    LiveSyncEngine.diff([p1: ["url": .string("https://next.example"), "title": .string("A")]], state: &state, now: 30)
+    XCTAssertEqual(state.pending[p1.string]?.fields["url"]?.value, .string("https://next.example"))
+    XCTAssertTrue(state.held.isEmpty)
+  }
+
+  func testRecordsThisBuildDoesntKnowOrCouldntMakeArentDeleted() {
+    var state = LiveSyncState()
+    _ = LiveSyncEngine.receive([LiveRow(collection: "gadget", id: "G1", seq: 1, device: "mac-b", fields: ["a": .number(1)], times: ["a": 1]),
+                                row(page("P9"), seq: 2, fields: ["workspace": .string("gone")], at: 1)], state: &state)
+    var result = LiveApplyResult()
+    result.failed = [page("P9")]
+    LiveSyncEngine.applied(result, planned: [page("P9")], local: [:], state: &state)
+    LiveSyncEngine.diffAll([:], collections: LiveSyncRecords.structure, state: &state, now: 10)
+    XCTAssertFalse(state.hasPending)
+  }
+
+  func testAChangeTheServerKeptNoRowForGivesWay() {
+    var state = LiveSyncState()
+    let p1 = page("P1")
+    _ = receive([row(p1, seq: 1, fields: ["title": .string("Server")], at: 50)], state: &state)
+    LiveSyncEngine.diff([p1: ["title": .string("Stale")]], state: &state, now: 40)
+    let sent = state.pending
+    let plan = LiveSyncEngine.settle([p1], sent: sent, state: &state)
+    XCTAssertEqual(plan.upserts[p1], ["title": .string("Server")])
+    XCTAssertFalse(state.hasPending)
+  }
+
+  func testOnlyURLsTitlesAndIconsWait() {
+    var state = LiveSyncState()
+    _ = receive([row(page("P1"), seq: 1, fields: ["title": .string("A"), "side": .bool(false)], at: 1)], state: &state)
+    LiveSyncEngine.diff([page("P1"): ["title": .string("B"), "side": .bool(false)]], state: &state, now: 10)
+    XCTAssertFalse(LiveSyncEngine.hasUrgent(state))
+    LiveSyncEngine.diff([page("P1"): ["title": .string("B"), "side": .bool(true)]], state: &state, now: 20)
+    XCTAssertTrue(LiveSyncEngine.hasUrgent(state))
+  }
+}
+
+@MainActor
+final class LiveSyncRecordsTests: XCTestCase {
+  /// A folder moved to another workspace on one Mac (`BrowserActions.moveFolder`) arrives whole on the other, from the
+  /// fields that changed (what a push sends): in one plan, split across two (its folder's first, as pushes order them),
+  /// and with a relaunch between the two (`FolderLayout.repair`, which drops a page's folder that isn't its workspace's).
+  func testAFolderMovedToAnotherWorkspaceArrivesWholeOnTheOtherMac() async throws {
+    enum Arrival: CaseIterable { case together, split, splitWithRelaunch }
+    for arrival in Arrival.allCases {
+      let here = BrowserLibrary()
+      let ws = Fixture.workspace("W", in: here)
+      let other = Fixture.workspace("Other", in: here)
+      let a = Fixture.tab("https://a.com", title: "a", in: ws)
+      let a1 = Fixture.tab("https://a.com/1", title: "a1", in: ws, parent: a)
+      let b = Fixture.tab("https://b.com", title: "b", in: ws)
+      Fixture.tab("https://c.com", title: "c", in: ws)
+      Fixture.tab("https://o.com", title: "o", in: other)
+      let folder = PageFolder(name: "F", isCollapsed: true)
+      ws.insertFolder(folder)
+      let divider = PageDivider(name: "D")
+      folder.insertDivider(divider, at: 0)
+      a.setMembership(FolderMembership(folderID: folder.id))
+      b.setMembership(FolderMembership(folderID: folder.id, dividerID: divider.id))
+      FolderLayout.normalize(ws)
+      let hereSources = LiveSyncSources(library: here)
+      let before = LiveSyncRecords.all(hereSources)
+
+      // The other Mac, as this one was, saving as it goes.
+      let db = try AppDatabase.inMemory()
+      var there = BrowserLibrary()
+      let store = SessionStore(database: db, library: there)
+      store.startAutosave()
+      var applier = LiveSyncApplier(sources: LiveSyncSources(library: there))
+      let (joined, _) = applier.apply(LiveApplyPlan(upserts: before))
+      XCTAssertTrue(joined.failed.isEmpty, "\(arrival): \(joined.failed)")
+      XCTAssertNotNil(there.workspace(withID: ws.id)?.folder(withID: folder.id), "\(arrival)")
+
+      let actions = BrowserActions(library: here, preferences: Preferences(defaults: UserDefaults(suiteName: "sync-move-\(UUID())")!),
+                                   effects: RecordingEffects())
+      XCTAssertTrue(actions.moveFolder(folder, to: other))
+      let after = LiveSyncRecords.all(hereSources)
+      var changed: [LiveRecordKey: LiveFields] = [:]
+      for (key, fields) in after {
+        let diff = fields.filter { before[key]?[$0.key] != $0.value }
+        if !diff.isEmpty { changed[key] = diff }
+      }
+      let folderFirst = changed.filter { $0.key.collection == LiveSyncRecords.folder || $0.key.collection == LiveSyncRecords.divider }
+      let rest = changed.filter { folderFirst[$0.key] == nil }
+      switch arrival {
+      case .together:
+        XCTAssertTrue(applier.apply(LiveApplyPlan(upserts: changed)).0.failed.isEmpty)
+      case .split, .splitWithRelaunch:
+        XCTAssertTrue(applier.apply(LiveApplyPlan(upserts: folderFirst)).0.failed.isEmpty)
+        if arrival == .splitWithRelaunch {
+          // Quit and opened again between the two: the pages still in the old workspace name a folder that isn't there.
+          await store.waitForWrites()
+          there = try SessionStore.loadLibrary(from: db)
+          applier = LiveSyncApplier(sources: LiveSyncSources(library: there))
+          let w = try XCTUnwrap(there.workspace(withID: ws.id))
+          XCTAssertEqual(w.tabs.filter { $0.folderID == folder.id }.map(\.id), [a.id, a1.id, b.id],
+                         "they keep naming it after the relaunch")
+        }
+        XCTAssertTrue(applier.apply(LiveApplyPlan(upserts: rest)).0.failed.isEmpty)
+      }
+
+      let w = try XCTUnwrap(there.workspace(withID: ws.id))
+      let o = try XCTUnwrap(there.workspace(withID: other.id))
+      let f = try XCTUnwrap(o.folder(withID: folder.id), "\(arrival)")
+      XCTAssertTrue(w.folders.isEmpty, "\(arrival)")
+      XCTAssertTrue(f.isCollapsed, "\(arrival)")
+      XCTAssertEqual(f.dividers.map(\.id), [divider.id], "\(arrival)")
+      XCTAssertEqual(FolderLayout.pages(in: f).map(\.id), [a.id, a1.id, b.id], "\(arrival)")
+      XCTAssertEqual(FolderLayout.pages(under: f.dividers[0]).map(\.id), [b.id], "\(arrival)")
+      XCTAssertEqual(w.tabs.map(\.title), ["c"], "\(arrival)")
+    }
+  }
+
+  /// Junk drawer and its pages sync under its fixed ID. Private workspaces and unused New Pages stay here.
+  func testRecordsLeaveOutPrivateWorkspacesAndFreshPagesButCarryJunkDrawer() {
+    let library = BrowserLibrary()
+    let work = Fixture.workspace("Work", in: library)
+    let page = Fixture.tab("https://example.com", title: "Example", in: work)
+    let fresh = BrowserTab(url: BrowserTab.newPageURL)
+    work.addToTabs(fresh)
+    let secret = Fixture.workspace("Secret", in: library)
+    secret.isPrivate = true
+    let hidden = Fixture.tab("https://secret.example", in: secret)
+    library.saveLinkRule(LinkRule(text: "secret.example", workspaceID: secret.id))
+    let quick = library.ensureQuick()
+    let inQuick = Fixture.tab("https://quick.example", title: "Quick page", in: quick)
+
+    let records = LiveSyncRecords.all(LiveSyncSources(library: library))
+    let ids = Set(records.keys.map(\.string))
+    XCTAssertTrue(ids.contains("workspace/\(work.id.uuidString)"))
+    XCTAssertTrue(ids.contains("page/\(page.id.uuidString)"))
+    for gone in [fresh.id, hidden.id] { XCTAssertFalse(ids.contains("page/\(gone.uuidString)")) }
+    XCTAssertFalse(ids.contains("workspace/\(secret.id.uuidString)"))
+    XCTAssertTrue(ids.contains("workspace/\(Workspace.quickWorkspaceId.uuidString)"))
+    let quickPage = LiveRecordKey(LiveSyncRecords.page, inQuick.id.uuidString)
+    XCTAssertEqual(records[quickPage]?["workspace"], .string(quick.id.uuidString))
+    XCTAssertEqual(records[LiveRecordKey(LiveSyncRecords.workspace, work.id.uuidString)]?["autoClosing"], .bool(false),
+                   "sent under its old name, false, so a Mac on an earlier build stops closing it")
+    XCTAssertFalse(records.keys.contains { $0.collection == LiveSyncRecords.rule }, "a private workspace's rule stays here")
+    XCTAssertNotNil(records[LiveRecordKey(LiveSyncRecords.site, LiveSyncRecords.defaultSiteID)])
+    XCTAssertNotNil(records[LiveRecordKey(LiveSyncRecords.settings, LiveSyncRecords.libraryID)])
+    XCTAssertNotNil(records[LiveRecordKey(LiveSyncRecords.profile, BrowserProfile.personalID.uuidString)])
+  }
+
+  func testAnOlderMacsExternalLinksRuleAppliesToJunkDrawer() {
+    let library = BrowserLibrary()
+    let quick = library.ensureQuick()
+    let sources = LiveSyncSources(library: library)
+    let id = UUID()
+    let key = LiveRecordKey(LiveSyncRecords.rule, id.uuidString)
+    let fields: LiveFields = ["text": .string("older.example"), "workspace": .string(Workspace.externalLinksID.uuidString)]
+
+    let (result, _) = LiveSyncApplier(sources: sources).apply(LiveApplyPlan(upserts: [key: fields]))
+    XCTAssertTrue(result.failed.isEmpty)
+    XCTAssertEqual(library.linkRules.first(where: { $0.id == id })?.workspaceID, quick.id)
+    XCTAssertEqual(LiveSyncRecords.all(sources)[key]?["workspace"], .string(quick.id.uuidString))
+  }
+
+  /// Another Mac's switches and notification setting are named in the summary: the app re-applies what Chromium holds
+  /// (third-party cookies, sign-in prompts, the notifications default) without a relaunch.
+  func testAnotherMacsSwitchesAndNotificationSettingAreNamedInTheSummary() throws {
+    let library = BrowserLibrary()
+    let preferences = Preferences(defaults: UserDefaults(suiteName: "live-switches-\(UUID())")!)
+    preferences.allowThirdPartyCookies = false
+    preferences.allowSignInPrompts = true
+    preferences.notificationSetting = .all
+    let applier = LiveSyncApplier(sources: LiveSyncSources(library: library, preferences: preferences))
+    let key = LiveRecordKey(LiveSyncRecords.settings, LiveSyncRecords.preferencesID)
+    let (_, summary) = applier.apply(LiveApplyPlan(upserts: [key: [
+      AppPreference.allowThirdPartyCookies.rawValue: .bool(true),
+      AppPreference.allowSignInPrompts.rawValue: .bool(true),
+      "notifications": .string(WebNotificationSetting.none.rawValue),
+    ]]))
+    XCTAssertTrue(preferences.allowThirdPartyCookies)
+    XCTAssertEqual(summary.changedSwitches, [.allowThirdPartyCookies], "only what changed")
+    XCTAssertTrue(summary.notificationSettingChanged)
+    let (_, again) = applier.apply(LiveApplyPlan(upserts: [key: ["notifications": .string(WebNotificationSetting.none.rawValue)]]))
+    XCTAssertFalse(again.notificationSettingChanged, "the same value again changes nothing")
+  }
+
+  func testRecordsNamingTheLegacyWorkspaceCannotChangeJunkDrawerPagesOrFolders() throws {
+    let library = BrowserLibrary()
+    let quick = library.ensureQuick()
+    let folder = PageFolder(name: "Reading")
+    quick.insertFolder(folder)
+    let page = Fixture.tab("https://existing.example", title: "Original", in: quick)
+    page.setMembership(FolderMembership(folderID: folder.id))
+    let sources = LiveSyncSources(library: library)
+    let applier = LiveSyncApplier(sources: sources)
+    let previous = LiveSyncRecords.all(sources)
+    let legacy = Workspace.externalLinksID.uuidString
+    let workspaceKey = LiveRecordKey(LiveSyncRecords.workspace, legacy)
+    let pageKey = LiveRecordKey(LiveSyncRecords.page, page.id.uuidString)
+    let folderKey = LiveRecordKey(LiveSyncRecords.folder, folder.id.uuidString)
+    let oldPage = try XCTUnwrap(previous[pageKey])
+    let oldFolder = try XCTUnwrap(previous[folderKey])
+
+    let (result, summary) = applier.apply(LiveApplyPlan(upserts: [
+      workspaceKey: ["title": .string("External links")],
+      pageKey: ["workspace": .string(legacy), "url": .string("https://other.example"), "title": .string("Other")],
+      folderKey: ["workspace": .string(legacy), "name": .string("Other")],
+    ]))
+    XCTAssertEqual(result.failed, [workspaceKey, pageKey, folderKey])
+    XCTAssertTrue(summary.isEmpty)
+    XCTAssertNil(library.workspace(withID: Workspace.externalLinksID))
+    XCTAssertTrue(quick.tabs.first === page)
+    XCTAssertTrue(quick.folder(withID: folder.id) === folder)
+    let current = LiveSyncRecords.all(sources)
+    XCTAssertEqual(current[pageKey], oldPage)
+    XCTAssertEqual(current[folderKey], oldFolder)
+
+    // A patch without a workspace field still edits the existing record.
+    let (patch, _) = applier.apply(LiveApplyPlan(upserts: [
+      pageKey: ["title": .string("Edited")],
+      folderKey: ["name": .string("Edited")],
+    ]))
+    XCTAssertTrue(patch.failed.isEmpty)
+    XCTAssertEqual(page.title, "Edited")
+    XCTAssertEqual(folder.name, "Edited")
+  }
+
+  func testEveryRecordOfACollectionHasEveryField() {
+    let library = BrowserLibrary()
+    let work = Fixture.workspace("Work", in: library)
+    let root = Fixture.tab("https://example.com/a", in: work)
+    let child = Fixture.tab("https://example.com/b", in: work, parent: root)
+    child.overriddenTitle = "Mine"
+    let records = LiveSyncRecords.all(LiveSyncSources(library: library))
+    let a = records[LiveRecordKey(LiveSyncRecords.page, root.id.uuidString)]!
+    let b = records[LiveRecordKey(LiveSyncRecords.page, child.id.uuidString)]!
+    XCTAssertEqual(Set(a.keys), Set(b.keys))
+    XCTAssertEqual(a["overriddenTitle"], .null)
+    XCTAssertEqual(b["parent"], .string(root.id.uuidString))
+  }
+
+  /// Quick keeps its legacy wire title ("Quick") and ignores title/icon differences on incoming Quick records so Macs
+  /// on older and newer builds never ping-pong records across the "Junk drawer" rename.
+  func testQuickRecordKeepsLegacyWireTitleAndDoesNotPingPong() throws {
+    let library = BrowserLibrary()
+    let quick = library.ensureQuick()
+    XCTAssertEqual(quick.title, Workspace.quickTitle)
+
+    let key = LiveRecordKey(LiveSyncRecords.workspace, Workspace.quickWorkspaceId.uuidString)
+    let record = try XCTUnwrap(LiveSyncRecords.workspaceRecord(quick, in: library))
+    XCTAssertEqual(record["title"], .string("Quick"))
+
+    let applier = LiveSyncApplier(sources: LiveSyncSources(library: library))
+    var legacy = record
+    legacy["title"] = .string("Quick")
+    let (_, legacySummary) = applier.apply(LiveApplyPlan(upserts: [key: legacy]))
+    XCTAssertTrue(legacySummary.republish.isEmpty, "older build sending Quick title must not republish")
+    XCTAssertEqual(quick.title, Workspace.quickTitle, "local Junk drawer title stays intact")
+
+    var renamed = record
+    renamed["title"] = .string(Workspace.quickTitle)
+    let (_, renamedSummary) = applier.apply(LiveApplyPlan(upserts: [key: renamed]))
+    XCTAssertTrue(renamedSummary.republish.isEmpty, "renamed Quick title must not republish")
+
+    var invalid = record
+    invalid["incognito"] = .bool(true)
+    let (_, invalidSummary) = applier.apply(LiveApplyPlan(upserts: [key: invalid]))
+    XCTAssertTrue(invalidSummary.republish.contains(Workspace.quickWorkspaceId), "non-title Quick mismatch still republishes")
+  }
+}
+
+/// Two Macs on one server (`FakeLiveServer`), each with its own library and live sync.
+@MainActor
+final class LiveSyncTwoMacsTests: XCTestCase {
+  private var server: FakeLiveServer!
+  private var a: LiveMac!
+  private var b: LiveMac!
+
+  override func setUp() async throws {
+    server = FakeLiveServer()
+    a = await LiveMac("mac-a", server: server)
+    b = await LiveMac("mac-b", server: server)
+  }
+
+  /// A edits, pushes; B pulls.
+  private func exchange() async throws {
+    try await a.round()
+    try await b.round()
+  }
+
+  func testWhatOneMacMakesShowsOnTheOther() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    work.icon = "💼"
+    let root = Fixture.tab("https://example.com/root", title: "Root", in: work)
+    let child = Fixture.tab("https://example.com/child", title: "Child", in: work, parent: root)
+    let other = Fixture.tab("https://example.com/other", title: "Other", in: work)
+    let folder = PageFolder(name: "Projects", icon: "📁")
+    work.insertFolder(folder)
+    let divider = PageDivider(name: "Reading")
+    folder.insertDivider(divider, at: 0)
+    other.setMembership(FolderMembership(folderID: folder.id, dividerID: divider.id))
+    let profile = BrowserProfile(name: "Client", color: .green)
+    a.library.addProfile(profile)
+    let mail = Fixture.workspace("Mail", in: a.library)
+    mail.profileID = profile.id
+    let favorite = BrowserTab(url: URL(string: "https://calendar.example")!, title: "Calendar")
+    a.library.insertFavorite(favorite, in: .shared)
+    let site = PagePreference(host: "www.news.example")
+    site.zoomFactor = 1.25
+    a.library.addPagePreference(site)
+    a.library.saveLinkRule(LinkRule(text: "github.com", workspaceID: work.id))
+    // Tidied as the app does after a change (asynchronously), so both Macs have the same folder anchors.
+    FolderLayout.normalize(work)
+    try await a.start()
+    try await b.start()
+    for ws in b.library.workspaces { FolderLayout.normalize(ws) }
+    try await b.round()
+
+    let ws = try XCTUnwrap(b.workspace("Work"))
+    XCTAssertEqual(ws.id, work.id)
+    XCTAssertEqual(ws.icon, "💼")
+    XCTAssertEqual(ws.tabs.map(\.title), ["Root", "Child", "Other"])
+    XCTAssertEqual(ws.tabs[1].parent?.id, root.id)
+    XCTAssertEqual(ws.tabs[1].id, child.id)
+    XCTAssertEqual(ws.folder(withID: folder.id)?.name, "Projects")
+    XCTAssertEqual(ws.folder(withID: folder.id)?.dividers.map(\.name), ["Reading"])
+    XCTAssertEqual(b.page("Other")?.membership, FolderMembership(folderID: folder.id, dividerID: divider.id))
+    XCTAssertEqual(b.library.profile(withID: profile.id)?.name, "Client")
+    XCTAssertEqual(b.workspace("Mail")?.profileID, profile.id)
+    XCTAssertEqual(b.library.favorites(in: .shared).map(\.title), ["Calendar"])
+    XCTAssertEqual(b.library.pagePreferences.first { $0.host == "news.example" }?.zoomFactor, 1.25)
+    XCTAssertEqual(b.library.linkRules.map(\.text), ["github.com"])
+    XCTAssertFalse(a.live.state.hasPending)
+    XCTAssertFalse(b.live.state.hasPending, "what came down isn't sent back")
+  }
+
+  func testEditsGoBothWaysWithoutAFullSession() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    let page = Fixture.tab("https://example.com/a", title: "A", in: work)
+    try await a.start()
+    try await b.start()
+    let pushes = server.pushes
+
+    // B renames and adds a page; A sees both.
+    b.page("A")?.overriddenTitle = "Renamed"
+    Fixture.tab("https://example.com/b", title: "B", in: try XCTUnwrap(b.workspace("Work")))
+    try await b.round()
+    try await a.round()
+    XCTAssertEqual(page.overriddenTitle, "Renamed")
+    XCTAssertEqual(work.tabs.map(\.title), ["A", "B"])
+    XCTAssertEqual(server.pushes, pushes + 1, "one push carried both")
+
+    // A closes the page; it goes on B.
+    work.removeFromTabs(page)
+    try await exchange()
+    XCTAssertEqual(b.workspace("Work")?.tabs.map(\.title), ["B"])
+    XCTAssertTrue(server.row("page", page.id.uuidString)?.deletedAt != nil)
+  }
+
+  /// Dew has no snooze: a page a Mac on an earlier build snoozes stays an ordinary page here, in Main
+  /// where it was, and this Mac's next change to it sends it awake.
+  func testAPageSnoozedOnAnEarlierBuildStaysShownAndGoesBackAwake() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    Fixture.tab("https://example.com/a", title: "A", in: work)
+    let page = Fixture.tab("https://example.com/b", title: "B", in: work)
+    try await a.start()
+    try await b.start()
+    let id = page.id.uuidString
+
+    server.inject("page", id, device: "mac-old", fields: ["snooze": Date().timeIntervalSince1970 + 3600])
+    try await exchange()
+    let ws = try XCTUnwrap(b.workspace("Work"))
+    XCTAssertEqual(ws.primaryTabs.map(\.title), ["A", "B"], "still in Main, in its place")
+    XCTAssertFalse(b.live.state.hasPending, "taking it in sends nothing back")
+
+    b.page("B")?.overriddenTitle = "Renamed"
+    try await b.round()
+    XCTAssertTrue(server.row("page", id)?.fields["snooze"] is NSNull, "the change carries it awake")
+  }
+
+  func testARenameOnOneMacAndAMoveOnTheOtherBothSurvive() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    Fixture.workspace("Play", in: a.library)
+    Fixture.tab("https://example.com/a", title: "A", in: work)
+    try await a.start()
+    try await b.start()
+
+    // Both edit the same page while apart.
+    server.offline = true
+    a.clock += 10
+    a.page("A")?.overriddenTitle = "Renamed on A"
+    try await a.round()
+    b.clock += 20
+    let bPage = try XCTUnwrap(b.page("A"))
+    bPage.workspace?.removeFromTabs(bPage)
+    try XCTUnwrap(b.workspace("Play")).addToTabs(bPage)
+    try await b.round()
+    server.offline = false
+
+    try await a.round()
+    try await b.round()
+    try await a.round()
+    for mac in [a!, b!] {
+      XCTAssertEqual(mac.page("A")?.overriddenTitle, "Renamed on A")
+      XCTAssertEqual(mac.page("A")?.workspace?.title, "Play")
+      XCTAssertFalse(mac.live.state.hasPending)
+    }
+  }
+
+  func testAnEditMadeOfflineEarlierLosesToALaterOne() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    Fixture.tab("https://example.com/a", title: "A", in: work)
+    try await a.start()
+    try await b.start()
+
+    server.offline = true
+    a.clock += 10
+    a.page("A")?.overriddenTitle = "Earlier, offline"
+    try await a.round()
+    server.offline = false
+    b.clock += 20
+    b.page("A")?.overriddenTitle = "Later, online"
+    try await b.round()
+    // A comes back online much later: its edit keeps the time it was made.
+    a.clock += 100
+    try await a.round()
+    try await b.round()
+    XCTAssertEqual(a.page("A")?.overriddenTitle, "Later, online")
+    XCTAssertEqual(b.page("A")?.overriddenTitle, "Later, online")
+  }
+
+  func testAPageClosedOnOneMacAndEditedEarlierOnTheOtherGoes() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    let page = Fixture.tab("https://example.com/a", title: "A", in: work)
+    Fixture.tab("https://example.com/b", title: "B", in: work)
+    try await a.start()
+    try await b.start()
+    server.offline = true
+    b.clock += 5
+    b.page("A")?.pinned = true
+    try await b.round()
+    a.clock += 10
+    work.removeFromTabs(page)
+    try await a.round()
+    server.offline = false
+    try await a.round()
+    try await b.round()
+    XCTAssertNil(b.page("A"))
+    XCTAssertNil(a.page("A"))
+  }
+
+  func testAnOpenPageKeepsWhatItShows() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    let page = Fixture.tab("https://example.com/a", title: "A", in: work)
+    try await a.start()
+    try await b.start()
+    let open = try XCTUnwrap(b.page("A"))
+    b.loaded = [open.id]
+
+    page.url = URL(string: "https://example.com/next")!
+    page.title = "Next"
+    a.clock += 200
+    try await a.round()
+    try await b.round()
+    XCTAssertEqual(open.url?.absoluteString, "https://example.com/a", "an open page isn't navigated under the user")
+    try await b.round()
+    XCTAssertFalse(b.live.state.hasPending, "and its own URL isn't sent back")
+    XCTAssertEqual(server.row("page", page.id.uuidString)?.fields["url"] as? String, "https://example.com/next")
+
+    // Closed (unloaded) on B: the other Mac's URL applies with the next change.
+    b.loaded = []
+    page.title = "Next again"
+    a.clock += 200
+    try await a.round()
+    try await b.round()
+    XCTAssertEqual(open.title, "Next again")
+  }
+
+  func testJoiningMergesBothMacsSessions() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    Fixture.tab("https://example.com/a", title: "A", in: work)
+    try await a.start()
+    // B already has a copy of Work (as from a snapshot) with an older title, and a workspace of its own.
+    let copy = Workspace(id: work.id, title: "Old title")
+    b.library.addToWorkspaces(copy)
+    Fixture.workspace("Only on B", in: b.library)
+    try await b.start()
+    try await a.round()
+    XCTAssertEqual(b.workspace("Work")?.id, work.id, "the server's values win for what both have")
+    XCTAssertNotNil(a.workspace("Only on B"), "what only B had went up")
+    XCTAssertEqual(Set(a.library.workspaces.map(\.id)), Set(b.library.workspaces.map(\.id)))
+  }
+
+  func testAResetAccountStartsOver() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    Fixture.tab("https://example.com/a", title: "A", in: work)
+    try await a.start()
+    server.reset()
+    work.title = "After reset"
+    try await a.round()
+    XCTAssertEqual(a.live.state.epoch, 1)
+    XCTAssertEqual(server.row("workspace", work.id.uuidString)?.fields["title"] as? String, "After reset", "everything went up again")
+    XCTAssertNotNil(server.row("page", work.tabs[0].id.uuidString))
+  }
+
+  func testPageOrderAndSubpagesMatch() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    let one = Fixture.tab("https://example.com/1", title: "1", in: work)
+    Fixture.tab("https://example.com/1a", title: "1a", in: work, parent: one)
+    let two = Fixture.tab("https://example.com/2", title: "2", in: work)
+    try await a.start()
+    try await b.start()
+    // Page 2 moves to the top on A.
+    work.insertIntoTabs(two, at: 0)
+    try await exchange()
+    XCTAssertEqual(b.workspace("Work")?.tabs.map(\.title), ["2", "1", "1a"])
+    XCTAssertEqual(work.tabs.map(\.title), ["2", "1", "1a"])
+
+    // Both Macs at once: A sends page 1 to Side while B opens a subpage under it in Main. Neither Mac shows a Main
+    // subpage of a Side page (it would show under page 2): it's a page of its own, as loading leaves it.
+    let bWork = try XCTUnwrap(b.workspace("Work"))
+    let bOne = try XCTUnwrap(b.page("1"))
+    one.displayInSideView = true
+    work.tabs.first { $0.title == "1a" }?.displayInSideView = true
+    Fixture.tab("https://example.com/1b", title: "1b", in: bWork, parent: bOne)
+    try await exchange()
+    try await a.round()
+    assertRuns(work, "A, page 1 sent to Side as B opened 1b under it")
+    assertRuns(bWork, "B, page 1 sent to Side as B opened 1b under it")
+
+    // A moves page 2's family to another workspace while B opens a subpage under it: B's isn't left with its page
+    // in another workspace.
+    let bTwo = try XCTUnwrap(b.page("2"))
+    let away = Fixture.workspace("Away", in: a.library)
+    let twoA = Fixture.tab("https://example.com/2a", title: "2a", in: work, parent: two)
+    try await exchange()
+    away.insertIntoTabs(two, at: 0)
+    away.insertIntoTabs(twoA, at: 1)
+    Fixture.tab("https://example.com/2b", title: "2b", in: bWork, parent: bTwo)
+    try await exchange()
+    assertRuns(bWork, "B, page 2 moved away as B opened 2b under it")
+  }
+
+  /// A side page attached to a main page (`BrowserTab.attachedToID`) is attached on the other Mac too, and detached there
+  /// when it's detached here.
+  func testAnAttachedSidePageIsAttachedOnTheOtherMac() async throws {
+    let work = Fixture.workspace("Work", in: a.library)
+    let main = Fixture.tab("https://example.com/main", title: "Main", in: work)
+    let side = Fixture.tab("https://example.com/side", title: "Side", in: work)
+    side.displayInSideView = true
+    try await a.start()
+    try await b.start()
+    side.attachedToID = main.id
+    try await exchange()
+    let bWork = try XCTUnwrap(b.workspace("Work"))
+    let bMain = try XCTUnwrap(b.page("Main"))
+    XCTAssertEqual(bWork.attachedSide(of: bMain)?.title, "Side")
+
+    try XCTUnwrap(b.page("Side")).attachedToID = nil
+    try await exchange()
+    try await a.round()
+    XCTAssertNil(work.attachedSide(of: main))
+  }
+
+  func testPrivateWorkspacesNeverGoUpAndArentTouched() async throws {
+    let secret = Fixture.workspace("Secret", in: a.library)
+    secret.isPrivate = true
+    Fixture.tab("https://secret.example", title: "Secret page", in: secret)
+    try await a.start()
+    XCTAssertNil(server.row("workspace", secret.id.uuidString))
+    XCTAssertNil(server.row("page", secret.tabs[0].id.uuidString))
+    try await b.start()
+    XCTAssertNil(b.workspace("Secret"))
+  }
+
+  /// B quits, and its buttons go back to Dew's while live sync is off; `knew`: whether live sync had run in a build that
+  /// knows them (false: B was a build from before "Your buttons", which kept A's row without applying `buttons`).
+  private func resetBButtonsOffline(knew: Bool) async throws {
+    b.sync.setAutoSync([], showNotification: false)
+    b.live.refresh()
+    b.preferences.buttonLayout = .standard
+    b.preferences.liveSyncKnowsButtons = knew
+    try await b.relaunch()
+    try await b.round()
+    try await a.round()
+  }
+
+  func testButtonsFromAMacOnANewerBuildSurviveTheOtherMacsUpdate() async throws {
+    try await a.start()
+    try await b.start()
+    XCTAssertFalse(b.preferences.liveSyncKnowsButtons, "a first sync from nothing saved isn't marked: its join applies the rows")
+    a.preferences.buttonLayout.add(.pinMainPage, to: .topBar)
+    a.preferences.buttonLayout.remove(.builtIn(.splitScreen), from: .topBar)
+    let mine = a.preferences.buttonLayout
+    try await Task.sleep(for: .milliseconds(50))  // the settings' observation notes the change
+    try await exchange()
+    XCTAssertEqual(b.preferences.buttonLayout, mine, "B on this build takes it at once")
+    // B updates: its first live sync in this build takes A's layout from its copy of the row, and sends nothing back.
+    try await resetBButtonsOffline(knew: false)
+    XCTAssertEqual(b.preferences.buttonLayout, mine)
+    XCTAssertEqual(a.preferences.buttonLayout, mine, "A keeps its buttons")
+    XCTAssertTrue(b.preferences.liveSyncKnowsButtons)
+    XCTAssertFalse(b.live.state.hasPending)
+  }
+
+  func testAnOffFromAMacOnANewerBuildSurvivesTheOtherMacsUpdate() async throws {
+    try await a.start()
+    try await b.start()
+    a.preferences.shareUsageStats = false
+    try await Task.sleep(for: .milliseconds(50))  // the settings' observation notes the change
+    try await exchange()
+    XCTAssertFalse(b.preferences.shareUsageStats, "B on this build takes it at once")
+    // B was a build from before "Share usage stats": it kept A's row without applying the off, so its own switch was
+    // never set (it reads on). Its first live sync in this build takes the account's choice, and sends nothing back.
+    b.sync.setAutoSync([], showNotification: false)
+    b.live.refresh()
+    b.preferences.shareUsageStats = true
+    b.defaults.removeObject(forKey: Preferences.Keys.shareUsageStats)
+    try await b.relaunch()
+    try await b.round()
+    try await a.round()
+    XCTAssertFalse(b.preferences.shareUsageStats)
+    XCTAssertFalse(a.preferences.shareUsageStats, "A's sharing isn't turned back on")
+    XCTAssertFalse(b.live.state.hasPending)
+  }
+
+  /// "Let agents control Dew" is turned on on each Mac by the person: another Mac's on doesn't turn it on here (a record
+  /// the sync ledger could replay forged), but its off still turns it off.
+  func testLetAgentsControlDewTakesOnlyAnOffFromSync() async throws {
+    try await a.start()
+    try await b.start()
+    a.preferences.allowCommandLineControl = true
+    try await Task.sleep(for: .milliseconds(50))  // the settings' observation notes the change
+    try await exchange()
+    XCTAssertFalse(b.preferences.allowCommandLineControl, "another Mac's on doesn't turn it on here")
+    XCTAssertTrue(a.preferences.allowCommandLineControl, "and A keeps its own")
+    // B's next change to another setting doesn't send its own "off" back over A's "on".
+    b.preferences.showLinksOnHover.toggle()
+    try await Task.sleep(for: .milliseconds(50))
+    try await exchange()
+    try await exchange()
+    XCTAssertTrue(a.preferences.allowCommandLineControl, "A's switch stays on after B's later change")
+    XCTAssertFalse(b.preferences.allowCommandLineControl, "and B's stays off")
+    XCTAssertFalse(b.live.state.hasPending, "nothing left to send on B")
+    b.preferences.allowCommandLineControl = true
+    a.preferences.allowCommandLineControl = false
+    try await Task.sleep(for: .milliseconds(50))
+    try await exchange()
+    XCTAssertFalse(b.preferences.allowCommandLineControl, "another Mac's off turns it off here")
+    XCTAssertTrue(LiveSyncRecords.appliesFromSync(.showLinksOnHover, true), "other switches take an on")
+  }
+
+  func testANewerBuildsButtonsGoThroughThisBuildUntouched() async throws {
+    try await a.start()
+    try await b.start()
+    // A is a newer build: tokens and a list this build doesn't know, more than this build's limits.
+    let newer: [String: [String]] = [
+      "topBar": ["focusMode", ButtonLayout.BuiltIn.dewAgent.rawValue, "downloads", "splitScreen", "widget:a", "widget:b", "widget:c", "widget:d", "command:pinMainPage"],
+      "titleBar": ["backForward", "reload", "copyLink"], "sidebar": ["sidebarToggle"],
+      "removed": [], "dock": ["widget:e"]]
+    a.preferences.buttonLayout = try XCTUnwrap(ButtonLayout(storage: newer))
+    try await Task.sleep(for: .milliseconds(50))
+    try await exchange()
+    XCTAssertEqual(b.preferences.buttonLayout.storage, newer, "B, on this build, keeps every token")
+    XCTAssertFalse(b.live.state.hasPending, "and has nothing of its own to send back")
+    try await exchange()
+    XCTAssertEqual(a.preferences.buttonLayout.storage, newer, "A's buttons come back as they went")
+    let row = try XCTUnwrap(server.row(LiveSyncRecords.settings, LiveSyncRecords.preferencesID))
+    XCTAssertEqual((row.fields["buttons"] as? [String: Any])?["topBar"] as? [String], newer["topBar"])
+  }
+
+  func testButtonsResetWhileLiveSyncWasOffGoUpOnceTheBuildKnowsThem() async throws {
+    try await a.start()
+    try await b.start()
+    a.preferences.buttonLayout.add(.pinMainPage, to: .topBar)
+    try await Task.sleep(for: .milliseconds(50))
+    try await exchange()
+    try await resetBButtonsOffline(knew: true)
+    XCTAssertEqual(b.preferences.buttonLayout, .standard, "B's own reset")
+    XCTAssertEqual(a.preferences.buttonLayout, .standard, "and it reached A")
+  }
+}

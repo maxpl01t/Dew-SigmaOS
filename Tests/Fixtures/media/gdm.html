@@ -1,0 +1,54 @@
+<!doctype html>
+<html data-fixture="media.gdm">
+<head>
+<meta charset="utf-8">
+<title>getDisplayMedia</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Screen share (getDisplayMedia)</h1>
+<div class="row"><button id="share">Share screen</button><button id="stop">Stop sharing</button></div>
+<video id="v" width="480" height="270" muted playsinline autoplay style="background:#000"></video>
+<div id="log"></div>
+<script>
+(function () {
+  let stream = null;
+  F.report('status', 'idle');
+  F.report('apiAvailable', !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia));
+  document.getElementById('share').onclick = async function () {
+    F.report('status', 'requesting');
+    const t0 = F.now();
+    try {
+      const audio = F.params.get('audio') === '1';
+      stream = await navigator.mediaDevices.getDisplayMedia({video: {frameRate: 15}, audio: audio});
+      F.report('grantedAfterMs', F.now() - t0);
+      F.report('gdmOk', true);
+      const vt = stream.getVideoTracks()[0];
+      F.report('track', {label: vt.label, readyState: vt.readyState, settings: vt.getSettings()});
+      F.report('displaySurface', vt.getSettings().displaySurface || null);
+      vt.addEventListener('ended', function () { F.report('ended', true); F.report('status', 'ended'); });
+      const v = document.getElementById('v');
+      v.srcObject = stream;
+      F.countVideoFrames(v, 'frames');
+      F.report('status', 'live');
+      await F.waitFor(function () { return (window.__result.frames || 0) >= 5; }, 8000).catch(function () {});
+      F.pass('gdm', (window.__result.frames || 0) >= 5);
+    } catch (e) {
+      F.report('gdmOk', false);
+      F.report('gdmError', e.name);
+      F.report('gdmErrorMessage', e.message);
+      F.report('status', 'error');
+      F.pass('gdm', false, e.name);
+    }
+  };
+  document.getElementById('stop').onclick = function () {
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    F.report('status', 'stopped');
+  };
+  F.ready();
+})();
+</script>
+</body>
+</html>

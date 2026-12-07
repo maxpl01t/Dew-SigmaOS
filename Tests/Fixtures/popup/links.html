@@ -1,0 +1,58 @@
+<!doctype html>
+<html data-fixture="popup.links">
+<head>
+<meta charset="utf-8">
+<title>Link dispositions</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>New-window dispositions</h1>
+<div class="row"><a class="btn" id="blank" href="/popup/child.html?via=blank" target="_blank">target=_blank</a> (implicit noopener in Chromium ≥ 88)</div>
+<div class="row"><a class="btn" id="blank-opener" href="/popup/child.html?via=blank-opener" target="_blank" rel="opener">target=_blank rel=opener</a></div>
+<div class="row"><a class="btn" id="blank-noopener" href="/popup/child.html?via=noopener" target="_blank" rel="noopener">target=_blank rel=noopener</a></div>
+<div class="row"><a class="btn" id="plain" href="/popup/child.html?via=plain">plain link (⌘-click / middle / ⇧ / ⌥)</a></div>
+<div class="row"><a class="btn" id="broken-host" href="#">broken address</a> (the site's name followed by an escaped backslash, as Bookface writes "avoice.co\")</div>
+<div class="row"><a class="btn" id="download-attr" href="/download/attachment?name=linked.txt&size=64" download>download attribute</a></div>
+<div class="row"><button id="wopen">window.open(url)</button> no features</div>
+<div class="row"><button id="wopen-named">window.open(url, "named")</button> named target, no features</div>
+<div class="row"><button id="wopen-features">window.open(url, "_blank", "width=420,height=380")</button> popup features</div>
+<div class="row"><button id="wopen-noopener">window.open(url, "_blank", "noopener")</button></div>
+<div id="log"></div>
+<script>
+(function () {
+  let opened = 0;
+  // http://127.0.0.1:PORT%5C/popup/child.html: an address Chromium can't parse (it would open about:blank#blocked).
+  // Here the junk spoils the port; Bookface's (www.avoice.co%5C) spoils the host name, which the unit tests cover.
+  document.getElementById('broken-host').setAttribute('href', location.origin + '%5C/popup/child.html?via=broken');
+  window.addEventListener('message', function (e) {
+    if (e.data && e.data.type === 'child-hello') {
+      F.report('childHello.' + e.data.via, {hasOpener: e.data.hasOpener, origin: e.origin});
+      F.report('lastChildVia', e.data.via);
+    }
+  });
+  function open(url, name, features, key) {
+    const w = window.open(url, name, features);
+    opened++;
+    F.report('opened', opened);
+    F.report(key + '.returned', w === null ? 'null' : 'window');
+    return w;
+  }
+  document.getElementById('wopen').onclick = function () { open('/popup/child.html?via=wopen', undefined, undefined, 'wopen'); };
+  document.getElementById('wopen-named').onclick = function () { open('/popup/child.html?via=named', 'named', undefined, 'named'); };
+  document.getElementById('wopen-features').onclick = function () { open('/popup/child.html?via=features', '_blank', 'width=420,height=380', 'features'); };
+  document.getElementById('wopen-noopener').onclick = function () { open('/popup/child.html?via=wnoopener', '_blank', 'noopener', 'wnoopener'); };
+  document.addEventListener('click', function (e) {
+    const a = e.target.closest && e.target.closest('a');
+    if (a) F.log('link-click', {id: a.id, meta: e.metaKey, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, button: e.button});
+  });
+  document.addEventListener('auxclick', function (e) {
+    const a = e.target.closest && e.target.closest('a');
+    if (a) F.log('link-auxclick', {id: a.id, button: e.button});
+  });
+  F.ready();
+})();
+</script>
+</body>
+</html>

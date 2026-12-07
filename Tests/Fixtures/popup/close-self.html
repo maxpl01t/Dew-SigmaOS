@@ -1,0 +1,21 @@
+<!doctype html>
+<html data-fixture="popup.close-self">
+<head>
+<meta charset="utf-8">
+<title>Close self</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>window.close() from a tab</h1>
+<button id="close">Close this tab</button>
+<div id="log"></div>
+<script>
+document.getElementById('close').onclick = function () { F.report('closeCalled', true, {post: true}); window.close(); };
+F.report('historyLength', history.length);
+if (F.params.get('auto') === '1') setTimeout(function () { F.report('closeCalled', true, {post: true}); window.close(); }, 300);
+F.ready();
+</script>
+</body>
+</html>

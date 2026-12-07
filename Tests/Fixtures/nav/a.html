@@ -1,0 +1,24 @@
+<!doctype html>
+<html data-fixture="nav.a">
+<head>
+<meta charset="utf-8">
+<title>Nav A</title>
+<link rel="icon" href="/favicon.png?color=e11d48">
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Nav A</h1>
+<p><a id="to-a" href="/nav/a.html">A</a> · <a id="to-b" href="/nav/b.html">B</a> · <a id="to-c" href="/nav/c.html">C</a> · <a id="hash" href="#section">#section</a> · <button id="push">pushState</button> · <a id="slow" href="/slow?ms=2000&title=Slow%20target">slow</a></p>
+<div style="height:1400px"></div><h2 id="section">Section</h2>
+<script>
+F.report('page', 'a');
+F.report('historyLength', history.length);
+document.getElementById('push').onclick = function () { history.pushState({n: 1}, '', '/nav/a.html?pushed=1'); document.title = 'Nav A pushed'; F.report('pushed', true); };
+window.addEventListener('hashchange', function () { F.report('hash', location.hash); });
+window.addEventListener('popstate', function () { F.report('popstate', (window.__result.popstate || 0) + 1); });
+F.ready();
+</script>
+</body>
+</html>

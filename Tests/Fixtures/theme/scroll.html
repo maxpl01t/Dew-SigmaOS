@@ -1,0 +1,88 @@
+<!doctype html>
+<html data-fixture="theme.scroll">
+<head>
+<meta charset="utf-8">
+<title>Theme scroll</title>
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<style>
+/* Like Bookface: a black header that scrolls away over a light feed that keeps changing (relative times, lazy items). */
+html,body{margin:0;background:#f5f5f5;font:15px system-ui}
+#header{height:64px;background:#111111;color:#fff;display:flex;align-items:center;padding:0 16px}
+.item{margin:12px 16px;padding:16px;background:#ffffff;border-radius:8px;height:120px}
+</style>
+</head>
+<body><div id="header">Header</div><div id="feed"></div>
+<script>
+const feed = document.getElementById('feed');
+for (let i = 0; i < 80; i++) {
+  const item = document.createElement('div');
+  item.className = 'item';
+  item.innerHTML = `Post ${i} · <span class="time">just now</span>`;
+  feed.appendChild(item);
+}
+// The feed changes all the time, wherever the page is scrolled.
+let tick = 0;
+const interval = Number(F.params.get('mutate') || 200);
+if (interval > 0) {
+  setInterval(() => {
+    tick++;
+    for (const t of document.querySelectorAll('.time')) t.textContent = `${tick} s ago`;
+    if (tick % 5 === 0) { const extra = document.createElement('div'); extra.className = 'item'; extra.textContent = 'Loaded later'; feed.appendChild(extra); }
+  }, interval);
+}
+// ?hover=1: the header turns blue under the pointer. ?img=1: an image at the very top of the header (its pixels can
+// change without a style change). ?app=1: the page scrolls in a full-window element (an app shell), not the viewport.
+// ?sections=1: a dark section under the header. ?sticky=1: a sticky header that turns yellow once scrolled.
+if (F.params.get('hover')) {
+  const st = document.createElement('style'); st.textContent = '#header:hover{background:#0b2a6f !important}'; document.head.appendChild(st);
+}
+if (F.params.get('bodypseudo')) {
+  // The top painted by body's generated content (fixed over the page's top), repainted by a class on body.
+  const st = document.createElement('style');
+  st.textContent = '#header{background:transparent !important} body::before{content:"";position:fixed;left:0;right:0;top:0;height:64px;background:#111111;z-index:0;pointer-events:none} body.blue::before{background:#0b2a6f}';
+  document.head.appendChild(st);
+}
+if (F.params.get('pseudo')) {
+  // The header's colour painted by generated content; the class "blue" repaints it.
+  const st = document.createElement('style');
+  st.textContent = '#header{position:relative;background:transparent !important} #header::before{content:"";position:absolute;inset:0;background:#111111;z-index:-1} #header.blue::before{background:#0b2a6f} #header{z-index:0}';
+  document.head.appendChild(st);
+}
+if (F.params.get('sections')) {
+  // A dark section between the header and the feed (a landing page): the band takes each as it passes under the bar.
+  const section = document.createElement('div'); section.id = 'section';
+  section.style.cssText = 'height:600px;background:#2a0b3d;color:#fff;padding:16px;box-sizing:border-box';
+  section.textContent = 'Section';
+  feed.before(section);
+}
+if (F.params.get('sticky')) {
+  // A header that stays at the top and changes colour once the page is scrolled (as many sites' do; yellow here, unlike
+  // anything else on the page).
+  const st = document.createElement('style');
+  st.textContent = '#header{position:sticky;top:0;z-index:2} #header.scrolled{background:#ffcc00 !important;color:#111}';
+  document.head.appendChild(st);
+  addEventListener('scroll', () => document.getElementById('header').classList.toggle('scrolled', scrollY > 100), { passive: true });
+}
+if (F.params.get('img')) {
+  const img = new Image(); img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#111111"/></svg>');
+  img.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:8px';
+  document.getElementById('header').style.position = 'relative';
+  document.getElementById('header').appendChild(img);
+}
+if (F.params.get('app')) {
+  const st = document.createElement('style');
+  st.textContent = 'html,body{height:100%;overflow:hidden} #app{position:fixed;inset:0;overflow:auto}';
+  document.head.appendChild(st);
+  const app = document.createElement('div'); app.id = 'app';
+  app.appendChild(document.getElementById('header')); app.appendChild(feed);
+  document.body.appendChild(app);
+}
+// ?header=<hex> colours the header; ?start=<px> opens the page scrolled (like a restored scroll position).
+if (F.params.get('header')) document.getElementById('header').style.background = '#' + F.params.get('header');
+const start = Number(F.params.get('start') || 0);
+if (start > 0) addEventListener('load', () => { scrollTo(0, start); F.ready(); }, { once: true });
+else F.ready();
+</script>
+</body>
+</html>

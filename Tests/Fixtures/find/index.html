@@ -1,0 +1,24 @@
+<!doctype html>
+<html data-fixture="find">
+<head>
+<meta charset="utf-8">
+<title>Find in page</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Find fixture</h1>
+<!-- Expected counts (case-insensitive): "needle" = 7 (5 lower-case + 2 "Needle"), "haystack" = 3, "zebra" = 1, "dew-absent" = 0 -->
+<p>A needle in a haystack. Another needle here.</p>
+<p>Needle with a capital letter. The haystack is large.</p>
+<p>needle needle — two more.</p>
+<p>A last Needle, and the final haystack. One zebra.</p>
+<p style="display:none">needle hidden (not counted by find)</p>
+<p style="margin-top:1600px">Far below: needle.</p>
+<script>
+F.report('expected', {needle: 7, needleCaseSensitive: 5, haystack: 3, zebra: 1, 'dew-absent': 0});
+F.ready();
+</script>
+</body>
+</html>

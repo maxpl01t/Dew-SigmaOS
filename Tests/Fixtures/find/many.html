@@ -1,0 +1,18 @@
+<!doctype html>
+<html data-fixture="find.many">
+<head>
+<meta charset="utf-8">
+<title>Find — many matches</title>
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<div id="t"></div>
+<script>
+const n = Number(F.params.get('n') || 1500);
+document.getElementById('t').textContent = Array.from({length: n}, function (_, i) { return 'match' + (i % 10 === 0 ? '.' : ' '); }).join('');
+F.report('expected', {match: n});
+F.ready();
+</script>
+</body>
+</html>

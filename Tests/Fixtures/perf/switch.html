@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Switch probe</title>
+<style>html,body{margin:0;height:100%;font:14px system-ui}</style></head>
+<body><h1 style="padding:24px" id="h">Switch probe</h1>
+<script>
+// Records the epoch time of every visibility change and the first animation frame after becoming visible.
+const n = Number(new URLSearchParams(location.search).get('n') || 0);
+document.title = 'Switch ' + n;
+document.body.style.background = 'hsl(' + (n * 47) % 360 + ' 65% 85%)';
+window.__result = {n: n, shown: [], hidden: 0};
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'visible') {
+    const t = performance.timeOrigin + performance.now();
+    requestAnimationFrame(function () {
+      window.__result.shown.push({visibleEpoch: t, rafEpoch: performance.timeOrigin + performance.now()});
+      if (window.__result.shown.length > 50) window.__result.shown.shift();
+    });
+  } else window.__result.hidden++;
+});
+window.__ready = true;
+</script></body></html>

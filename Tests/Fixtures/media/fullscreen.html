@@ -1,0 +1,40 @@
+<!doctype html>
+<html data-fixture="media.fullscreen">
+<head>
+<meta charset="utf-8">
+<title>HTML fullscreen</title>
+<!-- ?src=mp4: the video is H.264 (WebKit pages); else VP9. -->
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<style>#stage{width:480px;height:270px;background:#123;color:#fff;display:flex;align-items:center;justify-content:center;border-radius:8px}
+#stage:fullscreen{width:100vw;height:100vh;border-radius:0;background:#0a5}</style>
+</head>
+<body>
+<h1>element.requestFullscreen() (YouTube / Meet style)</h1>
+<div id="stage">stage <span id="size"></span></div>
+<div class="row"><button id="enter">Enter fullscreen</button><button id="exit">Exit fullscreen</button><button id="video-fs">Video fullscreen</button></div>
+<video id="v" width="320" height="180" muted playsinline autoplay loop src="/media/test-vp9.webm"></video>
+<div id="log"></div>
+<script>
+(function () {
+  const stage = document.getElementById('stage');
+  if (F.params.get('src') === 'mp4') document.getElementById('v').src = '/media/test-h264.mp4';
+  F.report('fullscreen', false);
+  document.addEventListener('fullscreenchange', function () {
+    const on = !!document.fullscreenElement;
+    F.report('fullscreen', on);
+    F.report('fullscreenElement', on ? document.fullscreenElement.id : null);
+    F.report('changes', (window.__result.changes || 0) + 1);
+    setTimeout(function () { F.report('viewport', {w: innerWidth, h: innerHeight, sw: screen.width, sh: screen.height}); document.getElementById('size').textContent = innerWidth + '×' + innerHeight; }, 300);
+  });
+  document.addEventListener('fullscreenerror', function () { F.report('fullscreenError', true); });
+  document.getElementById('enter').onclick = function () { stage.requestFullscreen().then(function () { F.report('enterResolved', true); }, function (e) { F.report('enterError', F.errorString(e)); }); };
+  document.getElementById('video-fs').onclick = function () { document.getElementById('v').requestFullscreen().catch(function (e) { F.report('enterError', F.errorString(e)); }); };
+  document.getElementById('exit').onclick = function () { if (document.fullscreenElement) document.exitFullscreen(); };
+  F.report('viewport', {w: innerWidth, h: innerHeight});
+  F.ready();
+})();
+</script>
+</body>
+</html>

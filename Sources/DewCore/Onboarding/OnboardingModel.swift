@@ -1,0 +1,256 @@
+import Foundation
+import Observation
+
+/// The setup after sign-in, in the sign-in's card: bring your things over from another browser, pick your apps (only
+/// when the import brought none), the look, Dew's icon in the Dock, how you search, the ad blocker and the rest of the
+/// basics, the default browser, then the welcome card. Sign-in itself is the card's first state, before these.
+/// `appIcon`: Settings' App icon choices, after the look. Then Search your way (`basics`, keeping the raw value of the
+/// single basics page it replaced, so a setup saved on it picks up there), Browse in peace (`browsing`, the add-ons
+/// page), AI (`ai`: on or off), Connect agents, then Sync (`sync`: what syncs, how, and its switch). Leaving Sync with
+/// AI or Sync on and no account asks for one (`OnboardingSystem.asksForAccount`).
+public enum OnboardingPage: String, CaseIterable, Sendable {
+  case importData = "import", apps, look, appIcon, basics, browsing, ai, agents, sync, defaultBrowser, welcome
+}
+
+/// Where the import page is: picking a browser, picking its profiles (when it has two or more), what comes over,
+/// bringing it over, then what landed.
+public enum OnboardingImportStage: String, Sendable {
+  case pick, profiles, what, importing, done
+}
+
+/// The setup's pages and where it is among them. The path skips Pick your apps when the import brought favorites (Arc's
+/// favorites, Zen's essentials), so the step dots count 10 there and 11 when apps show. Continue runs the page's gate (the
+/// default-browser prompt) and moves on; back is the header's chevron; the last page completes.
+@MainActor
+@Observable
+public final class OnboardingModel {
+  public private(set) var page: OnboardingPage = .importData
+  /// Moving onto a stage past the browsers clears `isBack` (so Continue after Back slides forwards);
+  /// `back(importHasProfiles:)` sets `isBack = true` after moving to `.profiles` or `.pick`.
+  public var importStage: OnboardingImportStage = .pick {
+    didSet { if importStage != .pick { isBack = false } }
+  }
+  /// Pick your apps is on the path: the import didn't bring favorites, or there was no import ("Start fresh").
+  public var showsApps = true
+  /// The short setup of an account set up on another Mac with a synced library: the default browser and the welcome
+  /// (its library, look and basics arrive by sync). Set before the first page moves (`takeShortPath`).
+  public private(set) var isShort = false
+  /// Last move was backwards (page transition direction).
+  public private(set) var isBack = false
+  public private(set) var completed = false
+  /// Completed by skipping onboarding (a returning account that already finished setup elsewhere).
+  public private(set) var skipped = false
+
+  /// Called once, when the last page is left.
+  @ObservationIgnored public var onComplete: () -> Void = {}
+  /// Continue's gate per page (true → advance). Default: always.
+  @ObservationIgnored public var canLeave: (OnboardingPage) async -> Bool = { _ in true }
+
+  public init() {}
+
+  /// Pages this build has nothing for: AI and Connect agents without Dew Agent, Sync without Dew's server. They're never
+  /// on the path. Read each time (the server is known once the backend is installed at launch).
+  @ObservationIgnored public var leftOut: () -> Set<OnboardingPage> = { [] }
+
+  /// The pages on the path taken, in order.
+  public var path: [OnboardingPage] {
+    if isShort { return [.defaultBrowser, .welcome] }
+    let leftOut = leftOut()
+    return OnboardingPage.allCases.filter { ($0 != .apps || showsApps) && !leftOut.contains($0) }
+  }
+
+  /// The short setup, from its first page (`isShort`).
+  public func takeShortPath() {
+    isShort = true
+    isBack = false
+    if !path.contains(page) { page = .defaultBrowser }
+  }
+
+  /// The step dots: one per page on the path.
+  public var stepCount: Int { path.count }
+  /// The current page's dot, from 1.
+  public var step: Int { (path.firstIndex(of: page) ?? 0) + 1 }
+
+  /// The import step can still list the SigmaOS account Dew's server finds (`DewBackend.checkSigmaOSAccount` is asked
+  /// only then): setup is on, not the short one (no import step), and nothing is coming in or came in from it. Pages
+  /// after the import step count: Back reaches it.
+  public var listsSigmaOSAccount: Bool {
+    !completed && !isShort && importStage != .importing && importStage != .done
+  }
+
+  /// The chevron goes back: from what comes over to profiles (when shown) or the browsers, from profiles to the
+  /// browsers, and from a page to the one before. Not while an import runs or once it's done (what came over stays),
+  /// and not before the first page (sign-in is done).
+  public var canGoBack: Bool {
+    if page == .importData { return importStage == .profiles || importStage == .what }
+    return page != path.first
+  }
+
+  /// The header shows the chevron: everywhere but the first step's browsers (nothing before them) and what landed (no way
+  /// back from a finished import); there the step dots take its place.
+  public var showsBack: Bool {
+    if page == .importData { return importStage != .pick && importStage != .done }
+    // The short setup's first page has nothing before it.
+    return page != path.first
+  }
+
+  /// Continue: the page's gate, then the next page (or completion on the last).
+  public func next() async {
+    let current = page
+    guard await canLeave(current), page == current else { return }
+    advance()
+  }
+
+  /// Moves on without the gate ("Not now", "Start fresh" from the import page).
+  public func advance() {
+    isBack = false
+    guard let index = path.firstIndex(of: page) else { return }
+    if index == path.count - 1 {
+      complete()
+      return
+    }
+    page = path[index + 1]
+  }
+
+  /// Straight to `page` (on the path), forwards.
+  public func go(to target: OnboardingPage) {
+    guard path.contains(target) else { return }
+    isBack = false
+    page = target
+  }
+
+  /// A move inside the page (Look's tiles to the Personal picker and back): the column slides the way it went.
+  public func moveWithinPage(back: Bool) {
+    isBack = back
+  }
+
+  public func back(importHasProfiles: Bool = false) {
+    guard canGoBack else { return }
+    if page == .importData {
+      importStage = (importStage == .what && importHasProfiles) ? .profiles : .pick
+      isBack = true
+      return
+    }
+    isBack = true
+    guard let index = path.firstIndex(of: page), index > 0 else { return }
+    page = path[index - 1]
+  }
+
+  /// `skipped`: nothing was gone through (an account that finished setup on another Mac), so it isn't reported as done.
+  public func complete(skipped: Bool = false) {
+    guard !completed else { return }
+    completed = true
+    self.skipped = skipped
+    if !skipped { Analytics.capture(.setupFinished(short: isShort)) }
+    onComplete()
+  }
+}
+
+/// Whether onboarding ran, persisted as `<user data>/onboarding.json`, and, until it's done, how far it got: a relaunch
+/// mid-setup (a quit, the import's Quit & Reopen) opens it at the page reached.
+public struct OnboardingStateStore: Sendable {
+  public struct State: Codable, Equatable, Sendable {
+    public var completed: Bool
+    public var completedAt: Date?
+    /// The page reached (`OnboardingPage.rawValue`); nil: none yet, or done.
+    public var page: String?
+    /// "Start fresh" was chosen: no import, Pick your apps on the path.
+    public var startedFresh: Bool?
+    /// An import brought something in (the preview shows the user's own library from then on).
+    public var importLanded: Bool?
+    /// Pick your apps was on the path. Kept, not worked out again: the apps setup itself added would count against it.
+    public var showsApps: Bool?
+    /// Whether the import brought pages or readable bookmarks that qualify for Set Up with Dew.
+    public var importEligibleForDewAgent: Bool?
+    /// Whether the import brought spaces (the `.imported` walkthrough cohort).
+    public var importBroughtSpaces: Bool?
+    /// Whether the import brought uBlock Origin Lite turned on (Browse in peace starts with the ad blocker on).
+    public var importBroughtAdBlocker: Bool?
+    /// Whether the Welcome card's "Set Up with Dew" checkbox stayed checked.
+    public var setUpWithDew: Bool?
+    /// The Sync step's switch, as they left it.
+    public var syncOn: Bool?
+    public init(completed: Bool = false, completedAt: Date? = nil, page: String? = nil, startedFresh: Bool? = nil,
+                importLanded: Bool? = nil, showsApps: Bool? = nil, importEligibleForDewAgent: Bool? = nil,
+                importBroughtSpaces: Bool? = nil, importBroughtAdBlocker: Bool? = nil, setUpWithDew: Bool? = nil,
+                syncOn: Bool? = nil) {
+      self.completed = completed
+      self.completedAt = completedAt
+      self.page = page
+      self.startedFresh = startedFresh
+      self.importLanded = importLanded
+      self.showsApps = showsApps
+      self.importEligibleForDewAgent = importEligibleForDewAgent
+      self.importBroughtSpaces = importBroughtSpaces
+      self.importBroughtAdBlocker = importBroughtAdBlocker
+      self.setUpWithDew = setUpWithDew
+      self.syncOn = syncOn
+    }
+
+    /// Where setup picks up: a page past the import's (the import page itself starts over, its flow isn't kept).
+    public var resumePage: OnboardingPage? {
+      guard !completed, let page = page.flatMap(OnboardingPage.init(rawValue:)), page != .importData else { return nil }
+      return page
+    }
+  }
+
+  public let url: URL
+
+  public init(userDataDirectory: URL) {
+    url = userDataDirectory.appendingPathComponent("onboarding.json")
+  }
+
+  public func load() -> State {
+    guard let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(State.self, from: data) else {
+      return State()
+    }
+    return state
+  }
+
+  /// Setup is on `page` (not done yet): kept for a relaunch.
+  public func saveProgress(page: OnboardingPage, startedFresh: Bool, importLanded: Bool, showsApps: Bool? = nil,
+                           importEligibleForDewAgent: Bool? = nil, importBroughtSpaces: Bool? = nil,
+                           importBroughtAdBlocker: Bool? = nil, setUpWithDew: Bool? = nil, syncOn: Bool? = nil) {
+    guard !load().completed else { return }
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let state = State(page: page.rawValue, startedFresh: startedFresh, importLanded: importLanded, showsApps: showsApps,
+                      importEligibleForDewAgent: importEligibleForDewAgent, importBroughtSpaces: importBroughtSpaces,
+                      importBroughtAdBlocker: importBroughtAdBlocker, setUpWithDew: setUpWithDew, syncOn: syncOn)
+    try? JSONEncoder().encode(state).write(to: url, options: .atomic)
+  }
+
+  public func markCompleted(at date: Date = Date()) {
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? JSONEncoder().encode(State(completed: true, completedAt: date)).write(to: url, options: .atomic)
+  }
+
+  /// Show onboarding on a profile that never completed it — never under automation (`--e2e`, `--skip-onboarding`).
+  public func shouldPresent(arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+    guard !TestLaunch.has("e2e", in: arguments), !DevLaunch.skipsOnboarding(arguments) else { return false }
+    return !load().completed
+  }
+}
+
+/// Whether Set Up with Dew is offered on the welcome card and starts automatically when onboarding finishes and the
+/// user lands in the browser: an import brought pages or readable bookmarks, AI is enabled, Dew Agent is available, and
+/// onboarding wasn't skipped for a returning account.
+public enum OnboardingAutoSetup {
+  /// Pages an import must bring for automatic Set Up with Dew: any, one page is enough.
+  public static let minimumPages = 1
+
+  public static func shouldStart(hasDewAgent: Bool, aiEnabled: Bool,
+                                 skippedForReturningAccount: Bool = false,
+                                 importedTabs: Int?, importedBookmarks: Int?,
+                                 importLanded: Bool, importEligible: Bool? = nil,
+                                 libraryCounts: () -> (pages: Int, bookmarks: Int)) -> Bool {
+    guard hasDewAgent, aiEnabled, !skippedForReturningAccount else { return false }
+    if let importedTabs {
+      if importedTabs >= minimumPages { return true }
+      return (importedBookmarks ?? 0) > 0 && libraryCounts().bookmarks > 0
+    }
+    if let importEligible { return importEligible }
+    guard importLanded else { return false }
+    let counts = libraryCounts()
+    return counts.pages >= minimumPages || counts.bookmarks > 0
+  }
+}

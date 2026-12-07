@@ -1,0 +1,24 @@
+<!doctype html>
+<html data-fixture="stress.dom">
+<head><meta charset="utf-8"><title>Heavy DOM (client)</title><script src="/__config.js"></script><script src="/lib/fixture.js"></script>
+<style>.r{display:flex;gap:8px;padding:2px 8px;border-bottom:1px solid #eee;font:12px system-ui}</style></head>
+<body><h1 id="h">Building…</h1><div id="rows"></div>
+<script>
+// Client-side heavy DOM build (?n=rows, default 20000) + forced layout; see /stress/dom?n= for the server-rendered variant.
+const n = Number(F.params.get('n') || 20000);
+const t0 = performance.now();
+const frag = document.createDocumentFragment();
+for (let i = 0; i < n; i++) {
+  const r = document.createElement('div'); r.className = 'r';
+  r.innerHTML = '<span>' + i + '</span><span>Row ' + i + ' lorem ipsum dolor sit amet</span><button>Act</button>';
+  frag.appendChild(r);
+}
+document.getElementById('rows').appendChild(frag);
+const h = document.body.offsetHeight;
+F.report('buildMs', Math.round(performance.now() - t0));
+F.report('nodes', document.getElementsByTagName('*').length);
+F.report('height', h);
+document.getElementById('h').textContent = n + ' rows in ' + window.__result.buildMs + ' ms';
+document.title = 'Heavy DOM ' + n;
+F.ready();
+</script></body></html>

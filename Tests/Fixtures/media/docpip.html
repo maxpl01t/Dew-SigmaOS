@@ -1,0 +1,58 @@
+<!doctype html>
+<html data-fixture="media.docpip">
+<head>
+<meta charset="utf-8">
+<title>Document PiP</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<style>#player{width:320px;padding:8px;border-radius:10px;background:#1d2440;color:#fff} #player canvas{width:100%;display:block;border-radius:6px}</style>
+</head>
+<body>
+<h1>Document Picture-in-Picture</h1>
+<div id="home"><div id="player"><canvas id="c" width="320" height="180"></canvas><div>Call controls <button id="mute">Mute</button> <button id="close-pip">Close PiP</button></div><div id="counter">0</div></div></div>
+<div class="row"><button id="open">Open Document PiP</button></div>
+<div id="log"></div>
+<script>
+(function () {
+  const player = document.getElementById('player');
+  const home = document.getElementById('home');
+  let pipWin = null;
+  F.animatedCanvas(document.getElementById('c'), 'docpip');
+  F.report('apiAvailable', 'documentPictureInPicture' in window);
+  F.report('open', false);
+  let ticks = 0;
+  setInterval(function () { ticks++; document.getElementById('counter').textContent = String(ticks); }, 250);
+  document.getElementById('mute').onclick = function () { F.report('muteClicked', (window.__result.muteClicked || 0) + 1); };
+  document.getElementById('close-pip').onclick = function () { if (pipWin) pipWin.close(); };
+  document.getElementById('open').onclick = async function () {
+    if (!('documentPictureInPicture' in window)) { F.report('openError', 'API missing'); return; }
+    try {
+      pipWin = await documentPictureInPicture.requestWindow({width: 360, height: 260});
+      for (const s of document.styleSheets) {
+        try { const st = pipWin.document.createElement('style'); st.textContent = [...s.cssRules].map(r => r.cssText).join('\n'); pipWin.document.head.appendChild(st); } catch (e) {}
+      }
+      pipWin.document.title = 'E2E Document PiP';
+      pipWin.document.body.append(player);
+      F.report('open', true);
+      F.report('opened', (window.__result.opened || 0) + 1);
+      F.report('playerInPip', player.ownerDocument === pipWin.document);
+      F.report('pipInnerSize', {w: pipWin.innerWidth, h: pipWin.innerHeight});
+      F.notify('docpip', {open: true});
+      pipWin.addEventListener('pagehide', function () {
+        home.append(player);
+        F.report('open', false);
+        F.report('closed', (window.__result.closed || 0) + 1);
+        F.report('playerBack', player.ownerDocument === document);
+        F.notify('docpip', {open: false});
+        pipWin = null;
+      });
+    } catch (e) {
+      F.report('openError', F.errorString(e));
+    }
+  };
+  F.ready();
+})();
+</script>
+</body>
+</html>

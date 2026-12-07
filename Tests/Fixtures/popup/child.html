@@ -1,0 +1,35 @@
+<!doctype html>
+<html data-fixture="popup.child">
+<head>
+<meta charset="utf-8">
+<title>Child page</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body style="background:#fff7e6">
+<h1>Child page</h1>
+<p id="info"></p>
+<button id="close">window.close()</button>
+<p><a id="next" href="/popup/child.html?via=from-peek" target="_blank">Next page (new page)</a></p>
+<div id="log"></div>
+<script>
+(function () {
+  const via = F.params.get('via') || 'unknown';
+  const hasOpener = !!window.opener;
+  F.report('via', via);
+  F.report('hasOpener', hasOpener, {post: true});
+  F.post('hasOpener.' + via, hasOpener);
+  F.report('historyLength', history.length);
+  document.title = 'Child ' + via + (hasOpener ? ' (opener)' : ' (no opener)');
+  document.getElementById('info').textContent = 'via=' + via + ' opener=' + hasOpener;
+  if (hasOpener) {
+    try { window.opener.postMessage({type: 'child-hello', via: via, hasOpener: true}, '*'); F.report('postedToOpener', true); }
+    catch (e) { F.report('postedToOpener', F.errorString(e)); }
+  }
+  document.getElementById('close').onclick = function () { window.close(); F.report('closeCalled', true); };
+  F.ready();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+<!doctype html>
+<html data-fixture="dialogs">
+<head>
+<meta charset="utf-8">
+<title>JS dialogs</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>JavaScript dialogs</h1>
+<div class="row"><button id="alert">alert()</button><button id="confirm">confirm()</button><button id="prompt">prompt()</button></div>
+<div class="row"><button id="beforeunload">Arm beforeunload</button><button id="disarm">Disarm</button></div>
+<div id="log"></div>
+<script>
+(function () {
+  function run(kind) {
+    const t0 = F.now();
+    let r;
+    if (kind === 'alert') { r = alert('E2E alert message'); F.report('alertDone', true); }
+    if (kind === 'confirm') { r = confirm('E2E confirm message'); F.report('confirmResult', r); }
+    if (kind === 'prompt') { r = prompt('E2E prompt message', 'default value'); F.report('promptResult', r); }
+    F.report(kind + 'BlockedMs', F.now() - t0);
+    F.report('last', kind);
+  }
+  document.getElementById('alert').onclick = function () { run('alert'); };
+  document.getElementById('confirm').onclick = function () { run('confirm'); };
+  document.getElementById('prompt').onclick = function () { run('prompt'); };
+  function onBU(e) { e.preventDefault(); e.returnValue = 'E2E unsaved changes'; return 'E2E unsaved changes'; }
+  document.getElementById('beforeunload').onclick = function () { window.addEventListener('beforeunload', onBU); F.report('beforeunloadArmed', true); };
+  document.getElementById('disarm').onclick = function () { window.removeEventListener('beforeunload', onBU); F.report('beforeunloadArmed', false); };
+  const auto = F.params.get('auto');
+  if (auto) setTimeout(function () { run(auto); }, 200);
+  F.ready();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1946 @@
+#if DEW_HARNESS_BUNDLE
+@testable import Dew
+#endif
+import AppKit
+import DewCore
+
+/// Settings › Advanced › Experimental › "Classic sidebar" off (`WorkspaceRowController`): no workspace
+/// column; the workspaces drop in a row under the title. Resting on the title's icon or name opens it; a click on a tile
+/// goes there; the title's ⋯ edits the workspace without the row ever opening, and lists its extensions as tiles; a click
+/// on the icon or name pins it; ⌘ held opens it (a
+/// hidden sidebar slides in first) and a ⌘-click is no hold; a page dragged onto the title opens it and drops on a
+/// workspace; two fingers sideways on the sidebar switch one workspace over, with no wrapping round.
+extension UISuites {
+  func addWorkspaceRowTests(_ s: E2ESuite) {
+    let shell: Set<E2ERequirement> = [.shellDriver, .fixtures]
+
+    s.test("workspace row: hover shows chevron without opening, clicking opens it, a tile switches, ⋯ edits",
+           requires: shell.union([.foreground])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let home = try await ctx.workspace(d, "Row home", tree: [("r1", [])])
+      let away = try awayFromSidebar(ctx, w)
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(0.4)
+      ctx.expect(E2EViewFrames.frame("workspaceRow.toggle", in: w) != nil, "the title has the workspaces button")
+      ctx.expect(E2EViewFrames.frame("workspaceRow.chevron", in: w) == nil, "no chevron off the title")
+      ctx.expect(!row.isVisible, "closed at rest")
+
+      // Hovering the workspace title swaps the workspace icon in-place with a downward chevron and does NOT auto-open the row.
+      let button = try await ctx.visibleControl("workspaceRow.toggle", in: w, "the title's workspaces button")
+      let titleTextBefore = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.titleText", in: w), "the workspace title text at rest")
+      let iconBoxBefore = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.icon", in: w), "the workspace icon at rest")
+      // Design rule S6: one line through the middle of the name's lowercase letters cuts through the
+      // middle of the icon's ink, and of the chevron's in its place. Measured on the window's own picture: by their
+      // boxes the icon sat 2.75 pt high and the chevron 3 pt.
+      // `area`: where only its ink is (window points, up).
+      @MainActor func onNamesLine(_ area: NSRect, _ what: String) throws {
+        let picture = try ctx.unwrap(E2ECapture.windowImage(w), "a capture of the window")
+        let scale = CGFloat(picture.width) / w.frame.width
+        func top(_ r: NSRect) -> CGRect { CGRect(x: r.minX, y: w.frame.height - r.maxY, width: r.width, height: r.height) }
+        let text = top(try ctx.unwrap(E2EViewFrames.frame("workspaceRow.titleText", in: w), "the workspace title text"))
+        let background = try ctx.unwrap(E2ECapture.pixel(picture, atTopLeftPoint: CGPoint(x: text.maxX + 3, y: text.midY), scale: scale),
+                                         "the title after the name")
+        let markRows = try ctx.unwrap(Self.inkRows(picture, area: top(area), scale: scale, background: background),
+                                      "\(what)'s ink")
+        let nameRows = try ctx.unwrap(Self.inkRows(picture, area: text, scale: scale, background: background), "the name's ink")
+        // The name's middle line: half its font's lowercase height above its baseline, the bottom of its ink (the test
+        // workspaces' names have no descenders).
+        let markMiddle = Self.middle(of: markRows)
+        let nameMiddle = (nameRows.max() ?? 0) + 0.5 / scale - WorkspaceRowTitle.nameFont.xHeight / 2
+        ctx.expect(abs(markMiddle - nameMiddle) <= 1, "one line cuts through the middle of \(what) and the name",
+                   "\(what)'s ink middle \(markMiddle) pt, the name's lowercase middle \(nameMiddle) pt (from the window's top)")
+      }
+      // The icon's slot less its sides: the glyph's middle, never the unread dot past its corner.
+      try onNamesLine(iconBoxBefore.insetBy(dx: 5, dy: 0), "the icon")
+      await E2EInput.hover(to: NSPoint(x: button.midX, y: button.midY), in: w)
+      try await ctx.waitUntil("hovering the title swaps the icon with the downward chevron", timeout: 1.5) {
+        E2EViewFrames.frame("workspaceRow.chevron", in: w) != nil
+      }
+      await ctx.sleep(0.6)
+      ctx.expect(!row.isVisible, "hovering the workspace title does not auto-open the row")
+      ctx.expect(!row.bubbleRaised, "hovering does not raise the drip circle")
+      let chevron = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.chevron", in: w), "the hover chevron")
+      let iconBox = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.icon", in: w), "the workspace icon")
+      let titleText = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.titleText", in: w), "the workspace title text")
+      let moreOnHover = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.settings", in: w), "the hover ⋯")
+      // The chevron is a bitmap on whole device pixels (`SymbolImages.Rendered.origin`): within half a pixel of the
+      // icon's middle (on a 1x screen an even-width chevron over an odd-width icon is half a point off).
+      ctx.expect(abs(chevron.midX - iconBox.midX) <= 0.5 / w.backingScaleFactor + 0.01, "the chevron replaces the workspace icon in-place",
+                 "chevron=\(chevron) icon=\(iconBox)")
+      ctx.expect(abs(titleText.minX - titleTextBefore.minX) < 0.5 && abs(iconBox.minX - iconBoxBefore.minX) < 0.5,
+                 "hovering causes zero horizontal movement of the icon or title text")
+      ctx.expect(abs(iconBox.midY - titleText.midY) < 0.5 && abs(titleText.midY - moreOnHover.midY) < 0.5,
+                 "icon slot, title text and ⋯ share one horizontal centerline",
+                 "icon=\(iconBox.midY) text=\(titleText.midY) more=\(moreOnHover.midY)")
+      try onNamesLine(chevron, "the chevron")
+      _ = ctx.capture(w, "workspace-row-title-hover")
+
+      // Clicking the chevron/title opens and pins the row, and switches the chevron back to the workspace icon.
+      await E2EInput.click(at: NSPoint(x: chevron.midX, y: chevron.midY), in: w)
+      try await ctx.waitUntil("clicking the chevron opens the row", timeout: 2) { row.isInteractive && row.isPinned }
+      try await ctx.waitUntil("once clicked open, the chevron switches back to the workspace icon", timeout: 1.5) {
+        E2EViewFrames.frame("workspaceRow.chevron", in: w) == nil
+      }
+      _ = ctx.capture(w, "workspace-row-open")
+      let target: Workspace = try ctx.unwrap(app.library.visibleWorkspaces.first { (ws: Workspace) in
+        ws.id.uuidString != home.ws && rowTile(d, ws.id.uuidString) != nil
+      }, "another workspace's tile in view")
+      let tile = try ctx.unwrap(rowTile(d, target.id.uuidString), "its tile")
+      await E2EInput.hover(to: NSPoint(x: tile.midX, y: tile.midY), in: w)
+      await E2EInput.click(at: NSPoint(x: tile.midX, y: tile.midY), in: w)
+      try await ctx.waitUntil("a tile click goes there and the row closes", timeout: 2) {
+        app.currentWorkspace === target && !row.isVisible
+      }
+
+      await d.e2eSelectWorkspace(id: home.ws)
+      try await ctx.waitUntil("back home", timeout: 3) { d.e2eCurrentWorkspaceID() == home.ws }
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(0.5)
+
+      // The ⋯ shows while the title is hovered (its end, past the workspaces button) and edits; the row never opens on
+      // the way.
+      let title = try ctx.unwrap(E2EViewFrames.frame("sidebar.workspaceTitle", in: w), "the title")
+      ctx.expect(E2EViewFrames.frame("workspaceRow.settings", in: w) == nil, "no ⋯ (nor room kept for it) off the title")
+      await E2EInput.hover(to: NSPoint(x: title.maxX - 2, y: title.midY), in: w)
+      try await ctx.waitUntil("the ⋯ shows on the hovered title", timeout: 1) { E2EViewFrames.frame("workspaceRow.settings", in: w) != nil }
+      await ctx.sleep(0.2)
+      let more = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.settings", in: w), "the title's ⋯")
+      ctx.expect(more.maxX <= title.maxX + 0.5 && more.minX > title.midX, "the ⋯ at the title's end")
+      var opened = false
+      let watch = Task { @MainActor in
+        for _ in 0..<60 {
+          if row.isVisible { opened = true }
+          try? await Task.sleep(for: .milliseconds(20))
+        }
+      }
+      await E2EInput.hover(to: NSPoint(x: more.midX, y: more.midY), in: w)
+      await ctx.sleep(0.35)
+      ctx.expect(!row.bubbleRaised, "the ⋯ doesn't raise the icon")
+      await E2EInput.click(at: NSPoint(x: more.midX, y: more.midY), in: w)
+      try await ctx.waitUntil("the ⋯ opens the workspace's settings", timeout: 2) {
+        app.currentWorkspace?.liveState.editingAttribute != nil
+      }
+      ctx.expect(row.glyphAnchor?.subviews.first?.layer?.opacity == 0, "the icon's circle is down while editing")
+      await watch.value
+      ctx.expect(!opened && !row.isVisible, "the row never opened on the way to editing, nor while editing")
+      await E2EInput.press(.escape, in: w)
+      await ctx.sleep(0.2)
+      if app.currentWorkspace?.liveState.editingAttribute != nil { await E2EInput.click(at: away, in: w) }
+      try await ctx.waitUntil("the settings close", timeout: 2) { app.currentWorkspace?.liveState.editingAttribute == nil }
+      await E2EInput.hover(to: away, in: w)
+      try await ctx.waitUntil("nothing out", timeout: 2) { !row.isVisible }
+      await ctx.sleep(0.4)
+
+      // Opening the row by click, then clicking ⋯ opens the settings and closes the row.
+      let button2 = try await ctx.visibleControl("workspaceRow.toggle", in: w, "the title's button again")
+      let onName2 = NSPoint(x: button2.minX + 40, y: button2.midY)
+      await E2EInput.hover(to: onName2, in: w)
+      await E2EInput.click(at: onName2, in: w)
+      try await ctx.waitUntil("clicking the name opens the row", timeout: 2) { row.isInteractive }
+      try await ctx.waitUntil("the ⋯ is shown while hovering the title", timeout: 1) {
+        E2EViewFrames.frame("workspaceRow.settings", in: w) != nil
+      }
+      let more2 = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.settings", in: w), "the ⋯ with the row out")
+      await E2EInput.hover(to: NSPoint(x: more2.midX, y: more2.midY), in: w)
+      await ctx.sleep(0.15)
+      await E2EInput.click(at: NSPoint(x: more2.midX, y: more2.midY), in: w)
+      try await ctx.waitUntil("the ⋯ opens the settings with the row out", timeout: 2) {
+        app.currentWorkspace?.liveState.editingAttribute != nil && windowShowing("workspaceSettings.icon") != nil
+      }
+      await ctx.sleep(0.6)
+      ctx.expect(app.currentWorkspace?.liveState.editingAttribute != nil && windowShowing("workspaceSettings.icon") != nil,
+                 "the settings stay open")
+      ctx.expect(!row.isVisible, "the row went")
+      await E2EInput.press(.escape, in: w)
+      await ctx.sleep(0.2)
+      if app.currentWorkspace?.liveState.editingAttribute != nil { await E2EInput.click(at: away, in: w) }
+      try await ctx.waitUntil("the settings close again", timeout: 2) { app.currentWorkspace?.liveState.editingAttribute == nil }
+
+      // Pinned open by click: stays when pointer leaves, Esc closes it.
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(0.4)
+      let button3 = try await ctx.visibleControl("workspaceRow.toggle", in: w, "the title's button")
+      await E2EInput.click(at: NSPoint(x: button3.midX, y: button3.midY), in: w)
+      try await ctx.waitUntil("clicking pins the row", timeout: 2) { row.isInteractive && row.isPinned }
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(0.6)
+      ctx.expect(row.isVisible, "pinned, it stays when the pointer leaves")
+      await E2EInput.press(.escape, in: w)
+      try await ctx.waitUntil("Esc closes it", timeout: 2) { !row.isVisible }
+    }
+
+    s.test("workspace row: ⌘ held opens it with numbers, a hidden sidebar slides in first; a ⌘-click is no hold",
+           requires: shell.union([.foreground])) { ctx in
+      let (_, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let layout = app.layout
+      ctx.onCleanup { E2EInput.modifierTransitions(.command, down: false, in: w) }
+      let away = try awayFromSidebar(ctx, w)
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(0.3)
+
+      // Docked.
+      E2EInput.modifierTransitions(.command, down: true, in: w)
+      var numbersEarly = false
+      try await ctx.waitUntil("⌘ held: the row opens with numbers", timeout: 3) {
+        // Numbers show on the tiles only once the row is open and still (`isSettledIdle`).
+        if row.isSettledIdle, !row.isInteractive { numbersEarly = true }
+        return row.isSettledIdle && app.sidebar.showWorkspaceNumbers
+      }
+      ctx.expect(!numbersEarly, "no numbers before the row is open")
+      _ = ctx.capture(w, "workspace-row-command")
+      E2EInput.modifierTransitions(.command, down: false, in: w)
+      try await ctx.waitUntil("let go: the row and numbers go", timeout: 2) { !row.isVisible && !app.sidebar.showWorkspaceNumbers }
+
+      // Hidden: the sidebar slides in, then the row; letting go hides both.
+      app.setLeftPanel(showing: false, floating: true)
+      await ctx.sleep(0.6)
+      await E2EInput.hover(to: away, in: w)
+      E2EInput.modifierTransitions(.command, down: true, in: w)
+      try await ctx.waitUntil("hidden: the sidebar slides in and the row opens", timeout: 3) { layout.showLeftPanel && row.isInteractive }
+      _ = ctx.capture(w, "workspace-row-command-hidden")
+      E2EInput.modifierTransitions(.command, down: false, in: w)
+      try await ctx.waitUntil("let go: both go", timeout: 2) { !layout.showLeftPanel && !row.isVisible }
+
+      // A ⌘-click: no hold.
+      app.setLeftPanel(showing: true, floating: false)
+      await ctx.sleep(0.5)
+      E2EInput.modifierTransitions(.command, down: true, in: w)
+      await ctx.sleep(0.2)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        if let e = E2EInput.mouseEvent(type, at: away, in: w, modifiers: .command, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+          E2EInput.dispatch(e, via: nil)
+        }
+      }
+      await ctx.sleep(1.2)
+      ctx.expect(!row.isVisible && !app.sidebar.showWorkspaceNumbers, "⌘ held through a ⌘-click opens nothing")
+      E2EInput.modifierTransitions(.command, down: false, in: w)
+    }
+
+    // report (30 Nov): the sidebar's edge dragged shut, its parts (the row's corner buttons at the bottom, the
+    // favorites, the title) kept their sizes and showed past the narrow column over the page, down to the window's edge.
+    // Past the column's edge only the page shows: the window's pixels there match the page's further along the same line.
+    s.test("workspace row: the sidebar dragged narrower than its narrowest shows nothing past its edge, its corner buttons too",
+           requires: shell.union([.captures])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      ctx.onCleanup { app.sidebar.liveResizeWidth = nil }
+      // A plain page: a yellow band at its top, white under it, one line of text.
+      let tree = try await ctx.workspace(d, "Narrow sidebar", tree: [("narrow", [])], urls: [try ctx.fixture("/theme/none.html")])
+      await d.e2eSelectTab(id: tree["narrow"])
+      _ = try await ctx.readyBrowser(d, w, tree["narrow"])
+      let content = try ctx.unwrap(w.contentView, "content view")
+      let placement = app.sidebarPlacement
+      ctx.onCleanup { app.sidebarPlacement = placement }
+      // On either side: the edge facing the page is the right one, or the left with the sidebar on the right.
+      for side in [SidebarPlacement.left, .right] {
+        app.sidebarPlacement = side
+        // `in` pt in from the column's edge, over the page (window coordinates).
+        func page(_ inward: CGFloat, _ width: CGFloat) -> CGFloat {
+          side == .left ? width + inward : content.bounds.maxX - width - inward
+        }
+        for width: CGFloat in [20, 0] {
+          app.sidebar.liveResizeWidth = width
+          // As the edge's drag sets it (no animation); the shell lays out and the window server draws it.
+          await ctx.sleep(1.2)
+          let name = "sidebar-dragged-\(side.rawValue)-\(Int(width))"
+          let image = try ctx.unwrap(ctx.capture(w, name), "capture \(name)")
+          var stuck: [String] = []
+          @MainActor func dark(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            guard let c = WindowCapture.pixel(image, in: w, at: NSPoint(x: x, y: y)) else { return false }
+            return max(c.redComponent, c.greenComponent, c.blueComponent) < 0.5
+          }
+          // Bottom-left coordinates: from the corner buttons' line (8 pt up, 35 tall) to under the top bar (its
+          // stoplights and buttons), every 10 pt, past the page's line of text (its row, a few words in from its left).
+          for y in stride(from: CGFloat(25), through: content.bounds.maxY - 60, by: 10) {
+            if stride(from: CGFloat(80), through: 480, by: 3).contains(where: { dark(page($0, width), y) }) { continue }
+            guard let ref = WindowCapture.pixel(image, in: w, at: NSPoint(x: page(600, width), y: y)) else { continue }
+            for inward in stride(from: CGFloat(4), through: 60, by: 4) {
+              let x = page(inward, width)
+              guard let here = WindowCapture.pixel(image, in: w, at: NSPoint(x: x, y: y)) else { continue }
+              let apart = max(abs(here.redComponent - ref.redComponent), abs(here.greenComponent - ref.greenComponent),
+                              abs(here.blueComponent - ref.blueComponent))
+              if apart > 0.08 { stuck.append("(\(Int(x)), \(Int(y)))") }
+            }
+          }
+          ctx.expect(stuck.isEmpty, "\(side.rawValue), at \(Int(width)) pt: nothing of the sidebar shows past its edge",
+                     "\(stuck.count) points differ from the page: \(stuck.prefix(10).joined(separator: " "))")
+        }
+        app.sidebar.liveResizeWidth = nil
+      }
+    }
+
+    s.test("workspace row: a page held on the title opens the row and drops on another workspace's tile", requires: shell) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let dst = try await ctx.workspace(d, "Row drop target", tree: [("d1", [])])
+      let src = try await ctx.workspace(d, "Row drag source", tree: [("dragme", []), ("stay", [])])
+      let page = try ctx.unwrap(src["dragme"], "the page")
+      // A table can report row rectangles before its cells are drawn.
+      // A person cannot grab that row yet. Wait for and draw the real native cell before posting mouse-down.
+      try await ctx.waitUntil("the drag source is mounted", timeout: 3) {
+        guard let list = app.dragController.tabList, let id = UUID(uuidString: page),
+              let i = list.rowIndex(ofTab: id), let (table, r) = list.place(ofRow: i),
+              let cell = table.view(atColumn: 0, row: r, makeIfNecessary: true), cell.window === w else { return false }
+        cell.layoutSubtreeIfNeeded()
+        cell.displayIfNeeded()
+        return !cell.bounds.isEmpty
+      }
+      w.contentView?.layoutSubtreeIfNeeded()
+      w.displayIfNeeded()
+      await ctx.sleep(0.15)
+      let from = try ctx.unwrap(await ctx.rowFrame(d, page), "its row")
+      let icon = try await ctx.visibleControl("workspaceRow.toggle", in: w, "the title's icon")
+      let start = NSPoint(x: from.minX + 60, y: from.midY)
+      let onIcon = NSPoint(x: icon.midX, y: icon.midY)
+      var n = 0
+      @MainActor func post(_ type: NSEvent.EventType, _ p: NSPoint) {
+        n += 1
+        if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                      windowNumber: w.windowNumber, context: nil, eventNumber: 40_000 + n, clickCount: 1,
+                                      pressure: type == .leftMouseUp ? 0 : 1) {
+          E2EVirtualPointer.track(e)
+          NSApp.postEvent(e, atStart: false)
+        }
+      }
+      @MainActor func glide(_ a: NSPoint, _ b: NSPoint, steps: Int = 12) async {
+        for k in 1...steps {
+          let t = CGFloat(k) / CGFloat(steps)
+          post(.leftMouseDragged, NSPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+          await ctx.sleep(0.012)
+        }
+      }
+      if let content = w.contentView {
+        let hit = content.hitTest(content.convert(start, from: nil))
+        ctx.log("drag start rect=\(from) hit=\(String(describing: hit.map { type(of: $0) }))")
+      }
+      post(.leftMouseDown, start)
+      await ctx.sleep(0.05)
+      ctx.log("drag mouse down registered=\(row.pointerPressed)")
+      await glide(start, NSPoint(x: start.x + 4, y: start.y + 14), steps: 3)
+      await glide(NSPoint(x: start.x + 4, y: start.y + 14), onIcon)
+      ctx.log("drag on title active=\(app.sidebar.tabDrag != nil) icon=\(row.iconFrame) row=\(row.rowFrame) point=\(onIcon)")
+      // Held on the title: the row opens (250 ms, then its animation).
+      for _ in 0..<60 where !row.isInteractive {
+        post(.leftMouseDragged, onIcon)
+        await ctx.sleep(0.025)
+      }
+      ctx.expect(row.isInteractive, "a page held on the title opens the row")
+      let tile = try ctx.unwrap(rowTile(d, dst.ws), "the target's tile in the row")
+      let onTile = NSPoint(x: tile.midX, y: tile.midY)
+      await glide(onIcon, onTile)
+      for _ in 0..<6 { post(.leftMouseDragged, onTile); await ctx.sleep(0.02) }
+      _ = ctx.capture(w, "workspace-row-page-drop")
+      post(.leftMouseUp, onTile)
+      try await ctx.waitUntil("the page moved to that workspace", timeout: 3) {
+        ctx.order(d, dst.ws).contains(page) && !ctx.order(d, src.ws).contains(page)
+      }
+      ctx.expect(ctx.order(d, src.ws).contains(src["stay"] ?? ""), "the other page stayed")
+    }
+
+    s.test("workspace row: native carousel holds, hands off, rejects stale tokens and keeps its glyph anchor", requires: shell.union([.foreground])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let a = try await ctx.workspace(d, "I", tree: [("native A", [])])
+      _ = try await ctx.workspace(d, "A much wider workspace title", tree: [("native B", [])])
+      await d.e2eSelectWorkspace(id: a.ws)
+      await ctx.sleep(0.5)
+      let row = try ctx.unwrap(app.workspaceRow, "workspace row controller")
+      let original = try ctx.unwrap(app.currentWorkspace, "current")
+      let list = app.library.visibleWorkspacesInThisWindow
+      let index = try ctx.unwrap(list.firstIndex(of: original), "current index")
+      let next = list[index + 1]
+      let native = try ctx.unwrap(row.swipe.view, "native carousel")
+      let oldAnchor = row.currentGlyphFrame()
+      let token = try ctx.unwrap(row.debugBeginSwipe(), "swipe token")
+      row.debugSwipe(token, amount: -0.3)
+      ctx.expect(native.isCompositing && !native.liveIsHidden, "native subtree and cached neighbours compose the swipe")
+      ctx.expect(native.nextPreviewHasInk, "next workspace preview contains visible pixels")
+      await ctx.sleep(0.06)
+      _ = ctx.capture(w, "native-swipe-held")
+      await ctx.sleep(1.25)
+      ctx.expect(row.swipe.isActive, "stationary fingers do not trip the old one-second watchdog")
+      let layouts = SidebarCellCounters.layouts
+      let start = CACurrentMediaTime()
+      for i in 0..<120 { row.debugSwipe(token, amount: -0.3 - CGFloat(i) / 200) }
+      let ms = (CACurrentMediaTime() - start) * 1000
+      ctx.log("120 native updates ms=\(ms), row layouts=\(SidebarCellCounters.layouts - layouts)")
+      ctx.expect(SidebarCellCounters.layouts == layouts, "progress packets never lay out table rows")
+      native.beginMotionSample()
+      for i in 0..<30 {
+        row.debugSwipe(token, amount: -0.9 - CGFloat(i) / 300)
+        await ctx.sleep(0.016)
+      }
+      native.endMotionSample()
+      ctx.log("continuous-motion frame gap ms=\(native.maxMovingFrameGap * 1000)")
+      row.debugSwipe(token, amount: -1, complete: true)
+      try await ctx.waitUntil("handoff completes", timeout: 3) { !row.swipe.isActive }
+      ctx.expect(app.currentWorkspace === next, "commit switches exactly once")
+      ctx.expect(!native.liveIsHidden, "real list visible after handoff")
+      ctx.expect(app.dragController.tabList?.listedWorkspaceID == next.id, "uncovered table contains the committed workspace")
+      let anchor = row.currentGlyphFrame()
+      // The icon leads the title, in the favicon column: another name never moves it.
+      ctx.expect(abs(anchor.midX - oldAnchor.midX) < 0.5, "the icon keeps its place with the other workspace's name")
+      let liveAnchor = try ctx.unwrap(row.glyphAnchor, "glyph native anchor")
+      let rowView = try ctx.unwrap(row.view, "row native view")
+      let converted = liveAnchor.convert(liveAnchor.bounds, to: rowView)
+      ctx.expect(abs(anchor.midX - row.rowFrame.minX - converted.midX) < 0.5,
+                 "drip source follows the new title glyph")
+      ctx.log("native frame max gap ms=\(native.maxFrameGap * 1000), glyph x=\(anchor.midX)")
+      let second = try ctx.unwrap(row.debugBeginSwipe(), "new gesture")
+      row.debugSwipe(second, amount: 0.2)
+      row.debugSwipe(token, amount: -1, complete: true)
+      ctx.expect(row.swipe.isActive && abs(row.swipe.offset - 0.2 * row.swipe.pitch) < 0.01,
+                 "old completion cannot alter a new gesture")
+      row.debugSwipe(second, amount: 0, complete: true)
+      ctx.expect(!row.swipe.isActive && !native.liveIsHidden, "cancel restores live table")
+      row.debugSwipe(second, amount: -1, complete: true)
+      ctx.expect(app.currentWorkspace === next, "a finished swipe's token changes nothing later")
+      // ⌘↑ while a swipe toward the next workspace (Dew's own Quick, past the person's last) is still on its way: the
+      // key wins, the swipe never lands.
+      try ctx.require(list.indices.contains(index + 2), "a workspace past the next", "\(list.count)")
+      let raced = try ctx.unwrap(row.debugBeginSwipe(), "swipe raced by a key")
+      row.debugSwipe(raced, amount: -0.6, ended: true)
+      app.actions.goToPreviousWorkspace()
+      row.debugSwipe(raced, amount: -1, complete: true)
+      try await ctx.waitUntil("the raced swipe lets go", timeout: 3) { !row.swipe.isActive }
+      ctx.expect(app.currentWorkspace === original, "a key that switched mid-swipe wins over the swipe's landing")
+      app.actions.goToWorkspace(next)
+      // ⌘↑ then ⌘↓ back to where the swipe began, before it lands: still the keys'.
+      let returned = try ctx.unwrap(row.debugBeginSwipe(), "swipe raced by a round trip")
+      row.debugSwipe(returned, amount: -0.6, ended: true)
+      await ctx.sleep(0.01)
+      app.actions.goToPreviousWorkspace()
+      app.actions.goToNextWorkspace()
+      row.debugSwipe(returned, amount: -1, complete: true)
+      try await ctx.waitUntil("the round-tripped swipe lets go", timeout: 3) { !row.swipe.isActive }
+      ctx.expect(app.currentWorkspace === next, "a round trip by key mid-swipe still wins over the swipe's landing")
+      // Lifted short of halfway with no speed: Dew's own spring takes it back, no callback needed.
+      let lifted = try ctx.unwrap(row.debugBeginSwipe(), "a lifted swipe")
+      row.debugSwipe(lifted, amount: -0.4, ended: true)
+      try await ctx.waitUntil("the lifted swipe settles by itself", timeout: 2) { !row.swipe.isActive }
+      ctx.expect(!native.liveIsHidden && app.currentWorkspace === next, "it went back to where it began, the real list showing")
+      row.iconClicked()
+      await ctx.sleep(0.8)
+      _ = ctx.capture(w, "native-swipe-drip-after-handoff")
+    }
+
+    // Found by hand: sluggish, hover sometimes never opening, quick swipes missed, a peeking sidebar
+    // stuck, the drip going back to where the icon had been. The cause of most: the neighbours' screenshots froze the
+    // main thread for up to 2 s. Every main-thread stall is measured here (`--wsrow-stalls`, on under E2E).
+    s.test("workspace row: stays responsive (hover opens every time, quick swipes, a peeking sidebar, the drip follows the icon)",
+           requires: shell.union([.foreground])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let short = try await ctx.workspace(d, "R", tree: [("short 1", []), ("short 2", [])])
+      let long = try await ctx.workspace(d, "A far longer workspace name", tree: [("long 1", [])])
+      _ = try await ctx.workspace(d, "R3", tree: [("r3 1", [])])
+      await d.e2eSelectWorkspace(id: short.ws)
+      try await ctx.waitUntil("short current", timeout: 3) { d.e2eCurrentWorkspaceID() == short.ws }
+      let away = try awayFromSidebar(ctx, w)
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(1.0)
+      row.maxStall = 0
+
+      // Click: opens every time, and closes on click again.
+      var opens: [Int] = []
+      for cycle in 0..<8 {
+        let icon = try await ctx.visibleControl("workspaceRow.toggle", in: w, "the title's icon")
+        let started = CACurrentMediaTime()
+        await E2EInput.click(at: NSPoint(x: icon.midX, y: icon.midY), in: w)
+        try await ctx.waitUntil("cycle \(cycle): clicking opens the row", timeout: 2) { row.isInteractive }
+        opens.append(Int((CACurrentMediaTime() - started) * 1000))
+        await E2EInput.click(at: NSPoint(x: icon.midX, y: icon.midY), in: w)
+        try await ctx.waitUntil("cycle \(cycle): clicking again closes it", timeout: 2) { !row.isVisible }
+        await ctx.sleep(0.15)
+      }
+      ctx.log("click → open ms: \(opens), stall max ms=\(Int(row.maxStall * 1000))")
+      ctx.expect(opens.allSatisfy { $0 < 1200 }, "the row opens promptly every time")
+
+      // Quick swipes, as a person swipes: each new gesture starts while the last one is still settling.
+      // Caught on its way, a swipe switches to where it was going with the column staying put, and a flick the same way
+      // goes one further, so quick swipes keep going; a swipe back from a caught one returns.
+      let list = app.library.visibleWorkspacesInThisWindow
+      let start = try ctx.unwrap(app.currentWorkspace.flatMap { list.firstIndex(of: $0) }, "current index")
+      try ctx.require(list.indices.contains(start + 2), "two workspaces after the current one", "\(list.count) from \(start)")
+      @MainActor func index() -> Int? { app.currentWorkspace.flatMap { list.firstIndex(of: $0) } }
+      // A flick from where the column is: 0.4 of a workspace in 48 ms, then the fingers lift.
+      @MainActor func flick(_ token: UUID, _ direction: CGFloat) async {
+        let base = row.swipe.offset / row.swipe.pitch
+        for step in 1...4 {
+          row.debugSwipe(token, amount: base + direction * CGFloat(step) / 10)
+          await ctx.sleep(0.012)
+        }
+        row.debugSwipe(token, amount: base + direction * 0.4, ended: true)
+      }
+      @MainActor func landed(_ what: String) async throws {
+        try await ctx.waitUntil(what, timeout: 3) { !row.swipe.isActive && row.swipe.view?.isCovered == false }
+      }
+      await flick(try ctx.unwrap(row.debugBeginSwipe(), "swipe 1"), -1)
+      await ctx.sleep(0.06)
+      let second = try ctx.unwrap(row.debugBeginSwipe(), "swipe 2, catching the first on its way")
+      ctx.expect(index() == start + 1, "caught on its way, the first swipe switched to where it was going")
+      // As caught (the spring stepped to the catch's moment), and after the switch: one pitch apart, the same place.
+      let firstCatch = try ctx.unwrap(row.debugLastCatch, "the catch")
+      ctx.expect(abs(firstCatch.after - row.swipe.pitch - firstCatch.before) < 1,
+                 "caught where it was: the column didn't move (\(firstCatch.before) → \(firstCatch.after - row.swipe.pitch))")
+      ctx.log("caught: list ready=\(String(describing: row.lastSupersedeListed)) covered=\(String(describing: row.lastSupersedeCovered))")
+      ctx.expect(row.lastSupersedeListed == true || row.lastSupersedeCovered == true,
+                 "the real column never shows the old list: it's ready, or the landed preview stands in for it")
+      await flick(second, -1)
+      try await landed("the second swipe lands")
+      ctx.expect(index() == start + 2, "two quick swipes on go two workspaces on (\(String(describing: index())) vs \(start + 2))")
+      // Found by hand: a swipe back, then the fingers swipe forward again before it lands: it comes back.
+      await flick(try ctx.unwrap(row.debugBeginSwipe(), "swipe 3"), 1)
+      await ctx.sleep(0.06)
+      let caught = try ctx.unwrap(row.debugBeginSwipe(), "swipe 4, catching it")
+      let from = row.swipe.offset / row.swipe.pitch
+      for step in 1...8 {
+        row.debugSwipe(caught, amount: from - CGFloat(step) * 0.05)
+        await ctx.sleep(0.016)
+      }
+      row.debugSwipe(caught, amount: from - 0.4, ended: true)
+      try await landed("the caught swipe lands")
+      ctx.expect(index() == start + 2, "swiped back from where it was caught, it lands where it began (\(String(describing: index())))")
+      // Two quick swipes back: where it all started.
+      await flick(try ctx.unwrap(row.debugBeginSwipe(), "swipe 5"), 1)
+      await ctx.sleep(0.06)
+      await flick(try ctx.unwrap(row.debugBeginSwipe(), "swipe 6"), 1)
+      try await landed("the last swipe has handed off")
+      ctx.expect(index() == start, "two swipes on and two back land where they started (\(String(describing: index())) vs \(start))")
+      ctx.expect(row.swipe.view?.liveIsHidden == false, "the real column shows after quick swipes")
+      await ctx.sleep(0.6)
+      ctx.expect(row.swipe.view?.nextPreviewHasInk == true, "the next workspace's preview is drawn and waiting")
+      // Previews draw look-alike rows, cheaply; the hand-over must not jump, so the current
+      // workspace's (parked) preview and the real column match, pixel for pixel within anti-aliasing.
+      try await ctx.waitUntil("the current workspace's preview is parked", timeout: 3) {
+        row.swipe.view?.debugPreviewMismatch(height: 1) != nil
+      }
+      let mismatch = try ctx.unwrap(row.swipe.view?.debugPreviewMismatch(height: 260), "preview comparison")
+      ctx.log("preview vs real column: \(String(format: "%.2f", mismatch * 100)) % of pixels differ (images in \(NSTemporaryDirectory()))")
+      ctx.expect(mismatch < 0.02, "the preview looks like the real column (\(String(format: "%.2f", mismatch * 100)) % differ)")
+      ctx.log("after quick swipes: stall max ms=\(Int(row.maxStall * 1000))")
+
+      // Click still works right after swiping.
+      let icon = try await ctx.visibleControl("workspaceRow.toggle", in: w, "the title's icon")
+      await E2EInput.click(at: NSPoint(x: icon.midX, y: icon.midY), in: w)
+      try await ctx.waitUntil("click opens the row after the swipes", timeout: 2) { row.isInteractive }
+
+      // A workspace with a longer name picked: the closing drip goes back into the icon where it is while closing.
+      let longWorkspace = try ctx.unwrap(app.library.workspace(withID: try ctx.unwrap(UUID(uuidString: long.ws), "id")), "long")
+      // A real profile has many workspaces: scroll it into the row's view first.
+      row.view?.reveal(longWorkspace)
+      try await ctx.waitUntil("the long workspace's tile in view", timeout: 2) { rowTile(d, long.ws) != nil }
+      let tile = try ctx.unwrap(rowTile(d, long.ws), "the long workspace's tile")
+      let glyphWhileOpen = row.currentGlyphFrame()
+      await E2EInput.hover(to: NSPoint(x: icon.midX, y: tile.midY), in: w)
+      await E2EInput.click(at: NSPoint(x: tile.midX, y: tile.midY), in: w)
+      var lastSource: CGPoint?
+      for _ in 0..<80 {
+        if let s = row.view?.dripSourceForTests { lastSource = s }
+        if !row.isVisible { break }
+        await ctx.sleep(0.008)
+      }
+      try await ctx.waitUntil("the pick closes the row", timeout: 2) { !row.isVisible && app.currentWorkspace === longWorkspace }
+      let expected = CGPoint(x: glyphWhileOpen.midX - row.rowFrame.minX, y: glyphWhileOpen.midY - row.rowFrame.minY)
+      ctx.log("glyph while open x=\(glyphWhileOpen.midX); drip's last source \(String(describing: lastSource)), icon \(expected)")
+      if let lastSource {
+        ctx.expect(hypot(lastSource.x - expected.x, lastSource.y - expected.y) < 1.5, "the drip went back into the icon where it was while closing")
+      } else {
+        ctx.expect(false, "the closing drip was sampled")
+      }
+
+      // A hidden sidebar peeks from the left edge, settles, and goes when the pointer leaves.
+      let layout = app.layout
+      app.setLeftPanel(showing: false, floating: true)
+      await E2EInput.hover(to: away, in: w)
+      try await ctx.waitUntil("hidden", timeout: 2) { !layout.showLeftPanel }
+      await ctx.sleep(0.5)
+      let height = try ctx.unwrap(w.contentView, "content").bounds.height
+      for _ in 0..<3 where !layout.showLeftPanel {
+        await E2EInput.hover(to: NSPoint(x: 0.5, y: height / 2), in: w)
+        await ctx.sleep(0.3)
+      }
+      try await ctx.waitUntil("the left edge reveals the sidebar", timeout: 2) { layout.showLeftPanel }
+      await ctx.sleep(0.6)
+      let panel = E2EViewFrames.frame("sidebar", in: w, pastLeftEdge: true)
+      ctx.log("peeking sidebar frame \(String(describing: panel))")
+      ctx.expect((panel?.minX ?? -1) >= 0, "the peeking sidebar has fully slid in")
+      await E2EInput.hover(to: away, in: w)
+      try await ctx.waitUntil("it goes when the pointer leaves", timeout: 2) { !layout.showLeftPanel }
+
+      ctx.log("stall max ms=\(Int(row.maxStall * 1000))")
+      ctx.expect(row.maxStall < 0.3, "no main-thread stall of 300 ms or more (\(Int(row.maxStall * 1000)) ms)")
+    }
+
+    // The settings popover's extensions are the workspace's, as tiles: a click opens one, the badge at
+    // its corner pins it to the title or unpins it, "+" adds one.
+    s.test("workspace row: the title's ⋯ lists the workspace's extensions; the badge pins and unpins one, a click opens it",
+           requires: shell.union([.foreground, .realEngine])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let system = try ctx.unwrap(app.extensions, "extensions")
+      let model = system.model
+      // A short name: the pinned icons give way to a long one before it shortens.
+      let home = try await ctx.workspace(d, "Ext", tree: [("e1", [])])
+      await d.e2eSelectWorkspace(id: home.ws)
+      try await ctx.waitUntil("home current", timeout: 3) { d.e2eCurrentWorkspaceID() == home.ws }
+      let wsID = try ctx.unwrap(UUID(uuidString: home.ws), "workspace id")
+      let probe = try await ctx.probeExtension()
+      try await ctx.waitUntil("Dew lists the probe", timeout: 10) { model.installed.contains { $0.id == probe.id } }
+      let scopeBefore = model.scope(of: probe.id, in: wsID)
+      model.move(probe.id, to: .workspace(wsID), from: wsID)
+      model.setPinned(probe.id, in: wsID, pinned: false)
+      ctx.onCleanup {
+        if system.openExtensionID(in: wsID) != nil { system.togglePopup(probe.id) }
+        app.library.workspace(withID: wsID)?.liveState.editingAttribute = nil
+        // The popup took the keys: the next tests' swipes and keys go to the main window only while it's key.
+        w.makeKeyAndOrderFront(nil)
+        model.setPinned(probe.id, in: wsID, pinned: false)
+        model.move(probe.id, to: scopeBefore, from: wsID)
+      }
+      @MainActor func openSettings() async throws {
+        let title = try ctx.unwrap(E2EViewFrames.frame("sidebar.workspaceTitle", in: w), "the title")
+        await E2EInput.hover(to: NSPoint(x: title.maxX - 2, y: title.midY), in: w)
+        try await ctx.waitUntil("the ⋯ shows", timeout: 1) { E2EViewFrames.frame("workspaceRow.settings", in: w) != nil }
+        await ctx.sleep(0.15)
+        let more = try ctx.unwrap(E2EViewFrames.frame("workspaceRow.settings", in: w), "the title's ⋯")
+        await E2EInput.hover(to: NSPoint(x: more.midX, y: more.midY), in: w)
+        await ctx.sleep(0.2)
+        await E2EInput.click(at: NSPoint(x: more.midX, y: more.midY), in: w)
+        try await ctx.waitUntil("the ⋯ opens the settings with the probe's tile and +", timeout: 3) {
+          windowShowing("workspaceSettings.extension.\(probe.id)") != nil && windowShowing("workspaceSettings.addExtension") != nil
+        }
+        await ctx.sleep(0.3)
+      }
+
+      try await openSettings()
+      if let found = windowShowing("workspaceSettings.addExtension") { _ = ctx.capture(found.0, "workspace-settings-extensions") }
+      // The badge pins it to the top bar, and again unpins it; the settings stay open.
+      for pinned in [true, false] {
+        let (pw, badge) = try ctx.unwrap(windowShowing("workspaceSettings.extensionPin.\(probe.id)"), "the pin badge")
+        await E2EInput.click(at: NSPoint(x: badge.midX, y: badge.midY), in: pw)
+        try await ctx.waitUntil(pinned ? "the badge pins it" : "the badge unpins it", timeout: 2) {
+          model.isPinned(probe.id, in: wsID) == pinned
+        }
+        try await ctx.waitUntil(pinned ? "its icon in the top bar" : "its icon out of the top bar", timeout: 2) {
+          (E2EViewFrames.frame("extension.pinned.\(home.ws).\(probe.id)", in: w) != nil) == pinned
+        }
+        ctx.expect(app.currentWorkspace?.liveState.editingAttribute != nil, "the settings stay open")
+      }
+      // "+" opens its menu (one in a row once showed nothing).
+      let menus = E2EMenuWatch()
+      defer { menus.stop() }
+      let (aw, add) = try ctx.unwrap(windowShowing("workspaceSettings.addExtension"), "the + tile")
+      let before = menus.opened.count
+      await E2EInput.click(at: NSPoint(x: add.midX, y: add.midY), in: aw)
+      try await ctx.waitUntil("+ opens its menu", timeout: 2) { menus.opened.count > before }
+      let addMenu = try ctx.unwrap(menus.opened.last, "the + menu")
+      let addTitles = addMenu.items.map(\.title)
+      ctx.log("+ menu: \(addTitles)")
+      ctx.expect(addTitles.contains("Find extensions") && addTitles.contains("Manage extensions"), "its items", "\(addTitles)")
+      let closedBefore = menus.closed
+      addMenu.cancelTracking()
+      try await ctx.waitUntil("the + menu closes", timeout: 2) { menus.closed > closedBefore }
+      try await ctx.waitUntil("the settings are still open", timeout: 2) { app.currentWorkspace?.liveState.editingAttribute != nil }
+
+      // A click on the tile opens the extension, from the top bar (the settings close first).
+      let (tw, tile) = try ctx.unwrap(windowShowing("workspaceSettings.extension.\(probe.id)"), "the probe's tile")
+      await E2EInput.click(at: NSPoint(x: tile.midX, y: tile.midY), in: tw)
+      try await ctx.waitUntil("the tile opens the extension and the settings close", timeout: 5) {
+        system.openExtensionID(in: wsID) == probe.id && app.currentWorkspace?.liveState.editingAttribute == nil
+      }
+      ctx.expect(!model.isPinned(probe.id, in: wsID), "opening it doesn't pin it")
+      system.togglePopup(probe.id)
+      try await ctx.waitUntil("the popup closes", timeout: 3) { system.openExtensionID(in: wsID) == nil }
+      // Nothing is left counted as open (each one stops the sidebar's swipes).
+      await ctx.sleep(0.5)
+      ctx.log("after: left-panel popover=\(app.layout.showingLeftPanelPopover) extension popover=\(app.layout.showingExtensionPopover) modal=\(app.isAnyModalShowing) key=\(w.isKeyWindow)")
+      ctx.expect(!app.layout.showingLeftPanelPopover, "the settings popover isn't counted as open after it closed")
+      ctx.expect(!app.layout.showingExtensionPopover && !app.isAnyModalShowing, "no extension popup nor modal counted as open")
+    }
+
+    // In a quick chain of swipes only the last workspace's page shows;
+    // the ones passed through are never shown, created or focused. A single swipe is unchanged (never held).
+    s.test("workspace row: a quick swipe chain shows only the last workspace's page; a single swipe never holds; a key lets go",
+           requires: shell.union([.foreground, .realEngine])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let url = try ctx.fixture("/theme/none.html")
+      var trees: [E2ETree] = []
+      for k in 0..<4 { trees.append(try await ctx.workspace(d, "Chain \(k)", tree: [("chain page \(k)", [])], urls: [url])) }
+      let list = app.library.visibleWorkspacesInThisWindow
+      let spaces = try trees.map { tree in try ctx.unwrap(list.first { $0.id.uuidString == tree.ws }, "workspace \(tree.ws)") }
+      let indices = spaces.compactMap { list.firstIndex(of: $0) }
+      guard indices == Array(indices[0]..<(indices[0] + 4)) else { try ctx.skip("fixture workspaces aren't side by side") }
+      let pages = try spaces.map { try ctx.unwrap($0.tabs.first, "page of \($0.id)") }
+      await d.e2eSelectWorkspace(id: trees[0].ws)
+      try await ctx.waitUntil("first workspace shown", timeout: 5) { app.displayedPrimaryTab === pages[0] }
+      _ = try await ctx.readyBrowser(d, w, try ctx.unwrap(pages[0].id.uuidString, "page"))
+      await ctx.sleep(1)
+
+      @MainActor func flick(_ direction: CGFloat, completes: Bool) async throws {
+        let token = try ctx.unwrap(row.debugBeginSwipe(), "swipe")
+        for step in 1...6 {
+          row.debugSwipe(token, amount: direction * 0.1 * CGFloat(step))
+          await ctx.sleep(0.016)
+        }
+        row.debugSwipe(token, amount: direction * 0.6, ended: true)
+        await ctx.sleep(0.016)
+        row.debugSwipe(token, amount: direction * 0.75)
+        if completes {
+          await ctx.sleep(0.016)
+          row.debugSwipe(token, amount: direction, complete: true)
+        }
+      }
+
+      // A single swipe there and back: never held, each page shown as it lands.
+      let holds = app.presentationHolds
+      try await flick(-1, completes: true)
+      try await ctx.waitUntil("single swipe shows its page", timeout: 5) { app.displayedPrimaryTab === pages[1] }
+      ctx.expect(app.presentationHolds == holds && app.presentationHold == nil, "a single swipe never holds the panes")
+      try await ctx.waitUntil("handed off", timeout: 3) { !row.swipe.isActive }
+      await ctx.sleep(0.4)
+      try await flick(1, completes: true)
+      try await ctx.waitUntil("back on the first", timeout: 5) { app.displayedPrimaryTab === pages[0] }
+      try await ctx.waitUntil("handed off", timeout: 3) { !row.swipe.isActive }
+      await ctx.sleep(0.6)
+      let shownBefore = app.displayedPrimaryTab
+      let second = pages[2], third = pages[3]
+      ctx.expect(app.runtime.browser(for: second) == nil && app.runtime.browser(for: third) == nil, "pages 2 and 3 not loaded yet")
+
+      // A chain of three: 0 → 1 → 2 → 3, each new gesture landing the last one still settling.
+      SwitchCost.reset()
+      try await flick(-1, completes: false)
+      try await flick(-1, completes: false)
+      ctx.expect(app.presentationHold != nil, "the chain holds the panes")
+      ctx.expect(app.displayedPrimaryTab === shownBefore, "the panes still show where the chain began")
+      try await flick(-1, completes: true)
+      try await ctx.waitUntil("the chain settles", timeout: 5) { app.presentationHold == nil }
+      ctx.expect(app.currentWorkspace === spaces[3], "the chain landed three workspaces on")
+      ctx.expect(app.displayedPrimaryTab === third, "the last workspace's page is shown")
+      ctx.expect(app.runtime.browser(for: second) == nil, "the page passed through was never created")
+      ctx.log("chain: changed panes \(SwitchCost.stats["refresh.changedPanes"]?.count ?? 0), held refreshes \(SwitchCost.stats["refresh.held"]?.count ?? 0)")
+      ctx.expect(SwitchCost.stats["refresh.changedPanes"]?.count == 1, "the panes changed once for the whole chain")
+      _ = ctx.capture(w, "chain-settled")
+
+      // A key during a chain lets the panes go at once.
+      try await ctx.waitUntil("handed off", timeout: 3) { !row.swipe.isActive }
+      await ctx.sleep(0.4)
+      try await flick(1, completes: false)
+      try await flick(1, completes: false)
+      ctx.expect(app.presentationHold != nil, "held again")
+      await E2EInput.press(.escape, in: w)
+      ctx.expect(app.presentationHold == nil, "a key lets the panes go at once")
+      try await ctx.waitUntil("the last landed workspace's page shows", timeout: 5) {
+        app.displayedPrimaryTab === app.currentWorkspace?.primaryTab
+      }
+      try await ctx.waitUntil("the swipe left on screen is released", timeout: 3) { !row.swipe.isActive }
+
+      // Anything else asking for the pages now (a command, a menu, the CLI) ends the hold too.
+      await ctx.sleep(0.4)
+      try await flick(-1, completes: false)
+      try await flick(-1, completes: false)
+      ctx.expect(app.presentationHold != nil, "held once more")
+      await ctx.sleep(0.25)
+      app.refreshDisplayedTabs(immediately: true)
+      ctx.expect(app.presentationHold == nil, "a request for the pages from outside the swipe lets them go")
+      ctx.expect(app.displayedPrimaryTab === app.currentWorkspace?.primaryTab, "and shows the current workspace's page")
+      try await ctx.waitUntil("released", timeout: 3) { !row.swipe.isActive }
+    }
+
+    // The chain's cover over the page card: New Page's own backdrop when it lands on a New Page, from a New Page or from a
+    // page (in the palette's background it turned the backdrop a flat beige), and in the card's own rounded corners (it
+    // was square).
+    s.test("workspace row: a swipe chain keeps the page card's rounded corners, and a New Page's colour on a New Page",
+           requires: shell.union([.realEngine])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      var trees: [E2ETree] = []
+      for k in 0..<3 { trees.append(try await ctx.workspace(d, "Corner \(k)", tree: [])) }
+      // A red page (its top and theme colour): the chain's cover over the card is red when it lands there.
+      trees.append(try await ctx.workspace(d, "Corner page", tree: [("corner page", [])], urls: [try ctx.fixture("/theme/red.html")]))
+      let list = app.library.visibleWorkspacesInThisWindow
+      let spaces = try trees.map { tree in try ctx.unwrap(list.first { $0.id.uuidString == tree.ws }, "workspace \(tree.ws)") }
+      let indices = spaces.compactMap { list.firstIndex(of: $0) }
+      guard indices == Array(indices[0]..<(indices[0] + spaces.count)) else { try ctx.skip("fixture workspaces aren't side by side") }
+      // Shown once, so its own colours (red) are what the cover takes; set too, in case the page's sampling hasn't come.
+      let red = try ctx.unwrap(spaces[3].tabs.first, "red page")
+      app.actions.goToTab(red)
+      _ = try await ctx.readyBrowser(d, w, red.id.uuidString, fixtureReady: false)
+      await ctx.sleep(0.5)
+      let redColour = try ctx.unwrap(RGBA(hex: "FF0000"), "red")
+      red.liveState.pageTopColor = redColour
+      red.liveState.themeColor = redColour
+      await d.e2eSelectWorkspace(id: trees[0].ws)
+      try await ctx.waitUntil("first workspace shown", timeout: 5) { app.currentWorkspace === spaces[0] && app.displayedPrimaryTab == nil }
+      await ctx.sleep(0.8)
+
+      // The main card: the widest page card shown.
+      @MainActor func cards(in view: NSView) -> [PageCard] {
+        view.subviews.flatMap { sub in (sub as? PageCard).map { [$0] } ?? cards(in: sub) }
+      }
+      let card = try ctx.unwrap(cards(in: try ctx.unwrap(w.contentView, "content")).filter { !$0.isHiddenOrHasHiddenAncestor }
+        .max { $0.bounds.width < $1.bounds.width }, "main page card")
+      // Just inside the card's top-left and bottom-left corners (outside their curve: what's behind the card shows), and
+      // well inside the card.
+      let corners = [NSPoint(x: 1.5, y: 1.5), NSPoint(x: 1.5, y: card.bounds.height - 1.5)]
+      let middle = NSPoint(x: card.bounds.midX, y: card.bounds.height * 0.75)
+      @MainActor func look() throws -> (corners: [WindowServerCapture.Pixel], middle: WindowServerCapture.Pixel) {
+        let image = try ctx.unwrap(E2ECapture.windowImage(w), "window capture")
+        let at = try corners.map { try ctx.unwrap(E2ECapture.pixel(in: card, at: $0, image: image), "corner pixel") }
+        return (at, try ctx.unwrap(E2ECapture.pixel(in: card, at: middle, image: image), "middle pixel"))
+      }
+      func near(_ a: WindowServerCapture.Pixel, _ b: WindowServerCapture.Pixel) -> Bool {
+        abs(a.r - b.r) <= 6 && abs(a.g - b.g) <= 6 && abs(a.b - b.b) <= 6
+      }
+      let before = try look()
+      _ = ctx.capture(w, "corners-before")
+
+      // Toward the next workspace (back: the one before).
+      @MainActor func flick(back: Bool = false) async throws {
+        let sign: CGFloat = back ? 1 : -1
+        let token = try ctx.unwrap(row.debugBeginSwipe(), "swipe")
+        for step in 1...6 {
+          row.debugSwipe(token, amount: sign * 0.1 * CGFloat(step))
+          await ctx.sleep(0.016)
+        }
+        row.debugSwipe(token, amount: sign * 0.6, ended: true)
+        await ctx.sleep(0.016)
+        row.debugSwipe(token, amount: sign * 0.75)
+      }
+      // Each new flick lands the one still settling: 0 → 1 (held from here) → 2, all New Pages.
+      try await flick()
+      try await flick()
+      try await flick()
+      ctx.expect(app.presentationHold != nil, "the chain holds the panes")
+      try ctx.require(app.currentWorkspace === spaces[2], "the chain landed on the third New Page", "\(String(describing: app.currentWorkspace?.title))")
+      await ctx.sleep(0.15)
+      let onNewPage = try look()
+      _ = ctx.capture(w, "corners-chain-new-page")
+      ctx.expect(zip(onNewPage.corners, before.corners).allSatisfy(near), "on a New Page the card's corners stay rounded (\(before.corners) → \(onNewPage.corners))")
+      ctx.expect(near(onNewPage.middle, before.middle), "on a New Page the backdrop keeps its colour (\(before.middle) → \(onNewPage.middle))")
+
+      // On to the page: the cover hides the New Page still held, in the card's corners.
+      try await flick()
+      try ctx.require(app.currentWorkspace === spaces[3] && app.presentationHold != nil, "the held chain landed on the page",
+                      "\(String(describing: app.currentWorkspace?.title))")
+      await ctx.sleep(0.15)
+      let onPage = try look()
+      _ = ctx.capture(w, "corners-chain-page")
+      ctx.expect(onPage.middle.r > 200 && onPage.middle.g < 60 && onPage.middle.b < 60, "on the red page the cover hides the New Page held (\(onPage.middle))")
+      ctx.expect(zip(onPage.corners, before.corners).allSatisfy(near), "the cover keeps the card's rounded corners (\(before.corners) → \(onPage.corners))")
+      try await ctx.waitUntil("the chain settles", timeout: 5) { app.presentationHold == nil }
+      try await ctx.waitUntil("handed off", timeout: 3) { !row.swipe.isActive }
+      await ctx.sleep(0.3)
+
+      // Back onto New Pages, the other way: the cover over the New Page held is New Page's backdrop.
+      // As on the way there: each flick lands the one before, the last still settling.
+      try await flick(back: true)
+      try await flick(back: true)
+      try await flick(back: true)
+      try ctx.require(spaces[0..<3].contains { $0 === app.currentWorkspace } && app.presentationHold != nil,
+                      "the chain back landed on a New Page", "\(String(describing: app.currentWorkspace?.title))")
+      await ctx.sleep(0.15)
+      let back = try look()
+      ctx.expect(near(back.middle, before.middle) && zip(back.corners, before.corners).allSatisfy(near),
+                 "back onto a New Page: its backdrop, in the card's rounded corners (\(back.corners), \(back.middle))")
+      try await ctx.waitUntil("the chain back settles", timeout: 5) { app.presentationHold == nil }
+      try await ctx.waitUntil("handed off back", timeout: 3) { !row.swipe.isActive }
+
+      // A chain begun on the red page, landing on a New Page: the cover over the red page held is New Page's backdrop.
+      // Held and landed as a caught swipe does (`switchCaught`): the swipes' own timing decides whether their first
+      // landing shows before the hold begins.
+      app.actions.goToWorkspace(spaces[3])
+      try await ctx.waitUntil("the red page shown", timeout: 5) { app.displayedPrimaryTab === red }
+      await ctx.sleep(0.5)
+      // The card's corners on the red page itself (its edge takes the page's colour).
+      let onRed = try look()
+      app.holdPresentation()
+      app.swipeLanding()
+      app.actions.goToWorkspace(spaces[2])
+      app.holdLanded()
+      try ctx.require(app.currentWorkspace === spaces[2] && app.presentationHold != nil, "held, landed on a New Page")
+      await ctx.sleep(0.15)
+      ctx.expect(app.displayedPrimaryTab === red, "the card holds the red page")
+      let fromPage = try look()
+      _ = ctx.capture(w, "corners-chain-page-to-new-page")
+      ctx.expect(near(fromPage.middle, before.middle), "over the red page held, the cover is New Page's backdrop (\(before.middle) → \(fromPage.middle))")
+      ctx.expect(zip(fromPage.corners, onRed.corners).allSatisfy(near), "and in the card's rounded corners (\(onRed.corners) → \(fromPage.corners))")
+      app.releasePresentation(fade: true)
+      try await ctx.waitUntil("the New Page shown", timeout: 5) { app.displayedPrimaryTab == nil }
+      await ctx.sleep(0.3)
+      app.actions.goToWorkspace(spaces[3])
+      try await ctx.waitUntil("the red page shown again", timeout: 5) { app.displayedPrimaryTab === red }
+      await ctx.sleep(0.5)
+
+      // A click's or a key's switch back to a New Page (never held), as it lands and once it has.
+      app.actions.goToWorkspace(spaces[1])
+      for (when, wait) in [("as it lands", 0.05), ("landed", 0.6)] {
+        await ctx.sleep(wait)
+        let now = try look()
+        ctx.expect(zip(now.corners, before.corners).allSatisfy(near) && near(now.middle, before.middle),
+                   "a direct switch to a New Page, \(when): rounded, in its colour (\(now.corners), \(now.middle))")
+      }
+    }
+
+    // The threshold switch ("Swipe between pages" off, Reduce Motion): the fluid swipe has its own spec below.
+    s.test("workspace row: two fingers sideways on the sidebar switch one workspace over, never wrapping round", requires: shell.union([.foreground])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      WorkspaceRowController.thresholdSwipesForTests = true
+      ctx.onCleanup { WorkspaceRowController.thresholdSwipesForTests = false }
+      _ = try await ctx.workspace(d, "Row swipe A", tree: [("a1", [])])
+      _ = try await ctx.workspace(d, "Row swipe B", tree: [("b1", [])])
+      let list = app.library.visibleWorkspacesInThisWindow
+      try ctx.require(list.count >= 3, "three workspaces or more", "\(list.count)")
+      let sidebar = try ctx.unwrap(E2EViewFrames.frame("sidebar", in: w), "the sidebar")
+      // Over the page list, below the title and its row.
+      let point = NSPoint(x: sidebar.midX, y: sidebar.minY + sidebar.height * 0.25)
+      // `E2EInput.scroll` writes the phase into the Quartz field, whose values differ from NSEvent.Phase's: Quartz
+      // began 1, changed 2, ended 4 (NSEvent's .changed is 4, which Quartz reads as ended).
+      let (began, changed, ended) = (NSEvent.Phase(rawValue: 1), NSEvent.Phase(rawValue: 2), NSEvent.Phase(rawValue: 4))
+      @MainActor func swipe(dx: CGFloat, dy: CGFloat = 0) async {
+        E2EInput.scroll(dx: dx, dy: dy, at: point, in: w, phase: began)
+        for _ in 0..<14 {
+          await ctx.sleep(0.012)
+          E2EInput.scroll(dx: dx, dy: dy, at: point, in: w, phase: changed)
+        }
+        E2EInput.scroll(dx: 0, dy: 0, at: point, in: w, phase: ended)
+        for (i, m) in [Int64(1), 2, 2, 2, 3].enumerated() {
+          await ctx.sleep(0.016)
+          E2EInput.scroll(dx: dx * (i < 4 ? 1.5 : 0), dy: dy, at: point, in: w, momentum: m)
+        }
+        await ctx.sleep(0.5)
+      }
+      @MainActor func index() -> Int? { app.currentWorkspace.flatMap { list.firstIndex(of: $0) } }
+
+      // From the second-to-last: one step toward the end (whichever sign the platform gives it), once.
+      await d.e2eSelectWorkspace(id: list[list.count - 2].id.uuidString)
+      try await ctx.waitUntil("second-to-last", timeout: 3) { index() == list.count - 2 }
+      await swipe(dx: -6)
+      let afterLeft = index()
+      await d.e2eSelectWorkspace(id: list[list.count - 2].id.uuidString)
+      try await ctx.waitUntil("second-to-last again", timeout: 3) { index() == list.count - 2 }
+      await swipe(dx: 6)
+      let afterRight = index()
+      ctx.log("swipe dx −6 → \(String(describing: afterLeft)), +6 → \(String(describing: afterRight)) from \(list.count - 2)")
+      ctx.expect(Set([afterLeft, afterRight]) == Set([list.count - 1, list.count - 3]),
+                 "each swipe moves exactly one workspace over, the two directions opposite")
+      // At the end: the swipe toward it does nothing (no wrapping round to the first).
+      let towardEnd: CGFloat = afterLeft == list.count - 1 ? -6 : 6
+      await d.e2eSelectWorkspace(id: list[list.count - 1].id.uuidString)
+      try await ctx.waitUntil("the last", timeout: 3) { index() == list.count - 1 }
+      await swipe(dx: towardEnd)
+      ctx.expect(index() == list.count - 1, "past the end: stays on the last")
+      // A vertical scroll is no swipe.
+      await swipe(dx: 0.3, dy: -8)
+      ctx.expect(index() == list.count - 1, "a vertical scroll switches nothing")
+    }
+
+    // A sideways swipe that begins over the page is the page's, in every sidebar layout, and it never lands a sidebar
+    // swipe still settling (a page swipe right after a sidebar flick switched workspace "from the page"). Hidden, the
+    // sidebar's frame is past the window's edge (it once stayed where the sidebar had been).
+    s.test("workspace row: a swipe that begins over the page never switches workspace, in any layout, nor lands a sidebar swipe still settling",
+           requires: shell.union([.foreground])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      try workspaceRowOn(ctx, app)
+      guard WorkspaceRowController.fluidSwipes else { try ctx.skip("the fluid swipe is off here (\"Swipe between pages\" off, or Reduce Motion)") }
+      _ = try await ctx.workspace(d, "Page swipe A", tree: [("a1", [])])
+      _ = try await ctx.workspace(d, "Page swipe B", tree: [("b1", [])])
+      let list = app.library.visibleWorkspacesInThisWindow
+      try ctx.require(list.count >= 3, "three workspaces or more", "\(list.count)")
+      let original = w.frame
+      ctx.onCleanup {
+        if w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) }
+        if app.focus.focusMode { app.setFocusMode(false) }
+        w.setFrame(original, display: true)
+      }
+      @MainActor func index() -> Int? { app.currentWorkspace.flatMap { list.firstIndex(of: $0) } }
+      @MainActor func pageCentre() -> NSPoint {
+        let content = w.contentView?.bounds ?? .zero
+        let edge = app.layout.showLeftPanel ? max(0, app.sidebar.frameInWindow?.maxX ?? 0) : 0
+        return NSPoint(x: (edge + content.width) / 2, y: content.height / 2)
+      }
+      @MainActor func middle() async throws {
+        await d.e2eSelectWorkspace(id: list[1].id.uuidString)
+        try await ctx.waitUntil("on the second workspace", timeout: 3) { index() == 1 }
+        await ctx.sleep(0.3)
+      }
+      @MainActor func check(_ name: String) async throws {
+        try await middle()
+        let p = pageCentre()
+        let frame = app.sidebar.frameInWindow
+        ctx.log("\(name): sidebar \(String(describing: frame)) shown \(app.layout.showLeftPanel) page centre \(p)")
+        if !app.layout.showLeftPanel {
+          ctx.expect((frame?.maxX ?? 0) <= 0, "\(name): the hidden sidebar's frame is past the window's edge (\(String(describing: frame)))")
+        }
+        for dx: CGFloat in [-6, -6, 6] {
+          await workspaceSwipeGesture(ctx, w, at: p, dx: Array(repeating: dx, count: 14), gap: 0.012)
+          await ctx.sleep(0.5)
+          ctx.expect(index() == 1, "\(name): a swipe (dx \(dx)) over the page switches no workspace")
+          if index() != 1 { try await middle() }
+        }
+      }
+      try await check("docked")
+      app.setLeftPanel(showing: false, floating: false)
+      await ctx.sleep(0.8)
+      try await check("hidden")
+      app.setLeftPanel(showing: true, floating: true)
+      await ctx.sleep(0.8)
+      try await check("floating shown")
+      app.setLeftPanel(showing: false, floating: true)
+      await ctx.sleep(0.8)
+      try await check("floating hidden")
+      app.setLeftPanel(showing: true, floating: false)
+      await ctx.sleep(0.8)
+      app.setFocusMode(true)
+      await ctx.sleep(1.2)
+      try await check("focus mode")
+      app.setFocusMode(false)
+      await ctx.sleep(1.2)
+      if let screen = w.screen?.visibleFrame {
+        w.setFrame(screen, display: true)
+        await ctx.sleep(0.8)
+        try await check("wide window")
+        w.setFrame(NSRect(x: screen.minX + 40, y: screen.minY + 40, width: 1000, height: 700), display: true)
+        await ctx.sleep(0.8)
+        try await check("1000 pt window")
+      }
+      w.setFrame(original, display: true)
+      await ctx.sleep(0.8)
+      w.toggleFullScreen(nil)
+      await ctx.sleep(2.5)
+      try await check("full screen")
+      w.toggleFullScreen(nil)
+      await ctx.sleep(2.5)
+
+      // A sidebar flick toward the next workspace, then at once a swipe back over the page: the page's swipe leaves
+      // the settling one alone, which lands on its own, once.
+      try await middle()
+      let sidebar = try ctx.unwrap(E2EViewFrames.frame("sidebar", in: w), "the sidebar")
+      let onList = NSPoint(x: sidebar.midX, y: sidebar.minY + sidebar.height * 0.25)
+      let switches = app.library.workspaceSwitchCount
+      await workspaceSwipeGesture(ctx, w, at: onList, dx: Array(repeating: -20, count: 6), gap: 0.008)
+      try ctx.require(row.swipe.isActive, "the flick is settling", "no swipe on screen")
+      let p = pageCentre()
+      E2EInput.scroll(dx: 6, dy: 0, at: p, in: w, phase: NSEvent.Phase(rawValue: 1))
+      // Posted events arrive on the next turns of the run loop; the spring takes a third of a second to land.
+      await ctx.sleep(0.04)
+      ctx.expect(row.swipe.isActive && index() == 1,
+                 "a swipe beginning over the page doesn't land the settling sidebar swipe (now on \(String(describing: index())))")
+      await workspaceSwipeGesture(ctx, w, at: p, dx: Array(repeating: 6, count: 13), gap: 0.012, began: false)
+      try await ctx.waitUntil("the sidebar swipe lands on its own", timeout: 3) { !row.swipe.isActive }
+      ctx.expect(index() == 2, "the sidebar flick landed where it was going (\(String(describing: index())))")
+      ctx.expect(app.library.workspaceSwitchCount == switches + 1, "one switch, the flick's")
+    }
+
+    // The fluid swipe: a sidebar swipe still sliding is caught where it is, not landed at once.
+    // Caught on its way, it switches to where it was going with the column staying put: a swipe back returns, and a
+    // quick second flick goes one further. Posted scrolls drive Dew's own tracker, as a trackpad's do.
+    s.test("workspace row: a sidebar swipe still sliding is caught where it is: a swipe back returns, a quick second flick goes one further",
+           requires: shell.union([.foreground])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      try workspaceRowOn(ctx, app)
+      guard WorkspaceRowController.fluidSwipes else { try ctx.skip("the fluid swipe is off here (\"Swipe between pages\" off, or Reduce Motion)") }
+      _ = try await ctx.workspace(d, "Catch A", tree: [("ca", [])])
+      _ = try await ctx.workspace(d, "Catch B", tree: [("cb", [])])
+      let list = app.library.visibleWorkspacesInThisWindow
+      try ctx.require(list.count >= 3, "three workspaces or more", "\(list.count)")
+      @MainActor func index() -> Int? { app.currentWorkspace.flatMap { list.firstIndex(of: $0) } }
+      let sidebar = try ctx.unwrap(E2EViewFrames.frame("sidebar", in: w), "the sidebar")
+      let onList = NSPoint(x: sidebar.midX, y: sidebar.minY + sidebar.height * 0.25)
+      @MainActor func first() async throws {
+        await d.e2eSelectWorkspace(id: list[0].id.uuidString)
+        try await ctx.waitUntil("on the first workspace", timeout: 3) { index() == 0 }
+        await ctx.sleep(0.3)
+      }
+      @MainActor func flick() async { await workspaceSwipeGesture(ctx, w, at: onList, dx: Array(repeating: -20, count: 6), gap: 0.008) }
+      @MainActor func landed(_ what: String) async throws {
+        try await ctx.waitUntil(what, timeout: 3) { !row.swipe.isActive && row.swipe.view?.isCovered == false }
+      }
+
+      // Forward, then a swipe back before it lands: caught where it is, carried back.
+      try await first()
+      await flick()
+      try ctx.require(row.swipe.isActive, "the flick is settling", "no swipe on screen")
+      // It catches once it's sideways (its first packet past the recognizer's slop), not on the fingers' touch.
+      E2EInput.scroll(dx: 0, dy: 0, at: onList, in: w, phase: NSEvent.Phase(rawValue: 1))
+      await ctx.sleep(0.016)
+      E2EInput.scroll(dx: 12, dy: 0, at: onList, in: w, phase: NSEvent.Phase(rawValue: 2))
+      await ctx.sleep(0.04)
+      let caught = try ctx.unwrap(row.debugLastCatch, "the gesture caught the settling swipe")
+      ctx.log("caught at \(caught.before / row.swipe.pitch) of a workspace, going \(caught.heading); then \(caught.after / row.swipe.pitch) from \(String(describing: index()))")
+      ctx.expect(caught.heading == -1 && index() == 1, "caught on its way to the next workspace, it switched there")
+      ctx.expect(abs(caught.after - row.swipe.pitch - caught.before) < 1,
+                 "caught where it was: the column didn't move on screen (\(caught.before) → \(caught.after - row.swipe.pitch))")
+      ctx.expect(row.swipe.isActive, "still on screen, following the fingers")
+      // The column's neighbours are the new workspace's: the one it came from waits on its left (the AppKit app placed
+      // the old workspace's neighbours there).
+      ctx.expect(row.swipe.view?.debugPreviewID(at: -1) == list[0].id,
+                 "the workspace the swipe came from waits on the column's left (\(String(describing: row.swipe.view?.debugPreviewID(at: -1))))")
+      await workspaceSwipeGesture(ctx, w, at: onList, dx: Array(repeating: 12, count: 7), gap: 0.016, began: false)
+      try await landed("the caught swipe lands")
+      ctx.expect(index() == 0, "swiped back from where it was caught, it lands where it began (\(String(describing: index())))")
+
+      // Two quick flicks: two workspaces on.
+      try await first()
+      await flick()
+      await flick()
+      try await landed("the second flick lands")
+      ctx.expect(index() == 2, "two quick flicks go two workspaces on (\(String(describing: index())))")
+
+      // One flick on its own, and a slow short drag that goes back.
+      try await first()
+      await flick()
+      try await landed("a single flick lands")
+      ctx.expect(index() == 1, "a flick goes one workspace on")
+      await workspaceSwipeGesture(ctx, w, at: onList, dx: Array(repeating: 3, count: 20), gap: 0.016)
+      try await landed("a slow short drag settles")
+      ctx.expect(index() == 1, "a slow short drag goes back where it began")
+
+      // Only a sideways gesture catches it: a wheel's tick, a touch that lifts without moving, or a vertical scroll on the
+      // sidebar during a settle leaves it to land where it was going (a wheel tick froze it mid-way, under the panes'
+      // cover; a touch reversed a small flick). Quartz phases: may begin 128, cancelled 8.
+      for what in ["a wheel's tick", "a touch", "a vertical scroll"] {
+        try await first()
+        await flick()
+        try ctx.require(row.swipe.isActive, "\(what): the flick is settling", "no swipe on screen")
+        switch what {
+        case "a wheel's tick":
+          E2EInput.scroll(dx: 0, dy: -10, at: onList, in: w, precise: false)
+        case "a touch":
+          E2EInput.scroll(dx: 0, dy: 0, at: onList, in: w, phase: NSEvent.Phase(rawValue: 128))
+          await ctx.sleep(0.03)
+          E2EInput.scroll(dx: 0, dy: 0, at: onList, in: w, phase: NSEvent.Phase(rawValue: 8))
+        default:
+          await workspaceSwipeGesture(ctx, w, at: onList, dx: Array(repeating: 0.5, count: 6), dy: -8, gap: 0.012)
+        }
+        try await ctx.waitUntil("\(what): the flick lands", timeout: 2) { !row.swipe.isActive && row.swipe.view?.isCovered == false }
+        ctx.expect(index() == 1, "\(what) during a settle: the flick lands where it was going (on \(String(describing: index())))")
+        ctx.expect(app.presentationHold == nil, "\(what): the panes aren't left under the chain's cover")
+      }
+    }
+
+    // The row draws a dragged tile at its projected place, so that place is what's under the pointer on release
+    // (else a release on the dragged tile's own placeholder is ignored, and the tile goes back).
+    s.test("workspace row: a tile dragged onto its neighbour's far half stays there when it's let go (the list's lower half, the grid's right half)", requires: shell) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      for i in 0..<max(0, 3 - WorkspaceRowSlots.regular(app).count) { _ = try await ctx.workspace(d, "Move \(i)", tree: [("m\(i)", [])]) }
+      let before = WorkspaceRowSlots.regular(app)
+      await d.e2eSelectWorkspace(id: before[0].id.uuidString)
+      try await ctx.waitUntil("on the first workspace", timeout: 3) { app.currentWorkspace === before[0] }
+      ctx.onCleanup { app.actions.moveWorkspace(before[0], relativeTo: before[1], isAbove: true) }
+      // The list (the default), then the grid.
+      for look in ["list", "grid"] {
+        if look == "grid" {
+          app.actions.moveWorkspace(before[0], relativeTo: before[1], isAbove: true)
+          workspaceRowGrid(ctx, row)
+        }
+        try await ctx.waitUntil("\(look): the first two in their order", timeout: 3) {
+          WorkspaceRowSlots.regular(app).prefix(2).map(\.id) == [before[0].id, before[1].id]
+        }
+        await ctx.sleep(0.3)
+        row.iconClicked()
+        try await ctx.waitUntil("\(look): the row opens", timeout: 4) { row.isInteractive }
+        await ctx.sleep(0.4)
+        let first = try ctx.unwrap(rowTile(d, before[0].id.uuidString), "\(look): the first tile")
+        let second = try ctx.unwrap(rowTile(d, before[1].id.uuidString), "\(look): the second tile")
+        let from = NSPoint(x: first.midX, y: first.midY)
+        // Onto the second's far half: the order becomes second, first, and the first's placeholder is under the pointer.
+        // The list's lines are stacked: its lower half, the pointer by the name (left of the middle). The grid's tiles
+        // sit side by side: its right half.
+        let to = look == "list"
+          ? NSPoint(x: second.minX + second.width * 0.2, y: second.minY + second.height * 0.2)
+          : NSPoint(x: second.minX + second.width * 0.8, y: second.midY)
+        await E2EInput.dragPath([from, NSPoint(x: from.x + 16, y: from.y), to], in: w, duration: 0.7, holdAtEnd: 0.3)
+        try await ctx.waitUntil("\(look): the first workspace is now second", timeout: 3) {
+          WorkspaceRowSlots.regular(app).prefix(2).map(\.id) == [before[1].id, before[0].id]
+        }
+        ctx.expect(app.sidebar.workspaceDrag == nil, "\(look): the drag ended")
+        if row.isVisible {
+          row.iconClicked()
+          try await ctx.waitUntil("\(look): the row closes", timeout: 4) { !row.isVisible }
+        }
+      }
+    }
+
+    // The list look (`WorkspaceRowLayout`, the default): a workspace a line, its icon and then its name, the chips the
+    // row's width 6 pt in from every side; six lines in view, then they scroll. Captured light and dark.
+    s.test("workspace row list: a line each, icon then name, the chips the row's width 6 pt in from the sides; six in view, then they scroll",
+           requires: [.shellDriver, .fixtures]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let layout = WorkspaceRowLayout.shared
+      let wasList = layout.isList
+      let (scheme, appearance) = (app.preferences.colorScheme, NSApp.appearance)
+      ctx.onCleanup { app.preferences.colorScheme = scheme; NSApp.appearance = appearance }
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      // The switch is read at launch; flipped here, the row's height follows once its plan is asked again.
+      layout.isList = true
+      row.planChanged()
+      ctx.onCleanup { layout.isList = wasList; row.planChanged() }
+      let start = try ctx.unwrap(app.currentWorkspace, "a current workspace")
+      ctx.onCleanup { app.actions.goToWorkspace(start) }
+      // A single line (a fresh profile's one workspace) is shorter than the grid's line, and still opens.
+      ctx.log("regular workspaces at the start: \(WorkspaceRowSlots.regular(app).count)")
+      if WorkspaceRowSlots.regular(app).count == 1 {
+        ctx.expectEqual(row.rowFrame.height, WorkspaceRowSlots.plan(app, width: row.rowFrame.width).height, "one line's height")
+        // The sidebar places the row's view at that height (as at a launch with the switch on) before it's opened.
+        try await ctx.waitUntil("the row's view takes the line's height", timeout: 3) {
+          abs((row.view?.frame.height ?? 0) - row.rowFrame.height) < 0.5
+        }
+        row.iconClicked()
+        try await ctx.waitUntil("a one-line list opens", timeout: 4) { row.isInteractive }
+        row.iconClicked()
+        try await ctx.waitUntil("the one-line list closes", timeout: 4) { !row.isVisible }
+      }
+      let named: [(String, String)] = [("Playful Picasso", "🎨"), ("Side projects", "🔥"), ("YC", "🟧"), ("Work", "🧑‍💻"),
+                                       ("Reading", "📖"), ("New stuff", "🆕"), ("Mischief", "😈"), ("Robots", "🤖"),
+                                       ("Rabbit holes", "😵‍💫"), ("Garden", "🌿"), ("Tools", "🛠️")]
+      for (i, (title, icon)) in named.enumerated() {
+        let made = try await ctx.workspace(d, "List \(i)", tree: [("l\(i)", [])])
+        ctx.onCleanup { await d.e2eDeleteWorkspace(id: made.ws) }
+        let ws = try ctx.unwrap(WorkspaceRowSlots.regular(app).first { $0.id.uuidString == made.ws }, "workspace \(title)")
+        app.actions.editWorkspace(ws, title: title, icon: icon)
+      }
+      let picasso = try ctx.unwrap(WorkspaceRowSlots.regular(app).first { $0.title == "Playful Picasso" }, "Playful Picasso")
+      await d.e2eSelectWorkspace(id: picasso.id.uuidString)
+      try await ctx.waitUntil("on Playful Picasso", timeout: 3) { app.currentWorkspace === picasso }
+      await ctx.sleep(0.4)
+      let plan = WorkspaceRowSlots.plan(app, width: row.rowFrame.width)
+      ctx.log("list plan: \(plan.rows) lines of \(plan.allRows), width \(row.rowFrame.width)")
+      ctx.expect(plan.isList && plan.rows == WorkspaceGridPlan.listMaximumRows && plan.scrolls, "six lines in view, more below")
+      ctx.expectEqual(row.rowFrame.height, plan.height, "the row is as tall as its lines")
+      for look in ["light", "dark"] {
+        app.preferences.colorScheme = look == "dark" ? .dark : .light
+        NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+        await ctx.sleep(0.4)
+        row.iconClicked()
+        try await ctx.waitUntil("the row opens (\(look))", timeout: 4) { row.isInteractive }
+        await ctx.sleep(0.6)
+        _ = ctx.capture(w, "workspace-row-list-\(look)")
+        if look == "light" {
+          let frames = app.sidebar.dropFrames
+          let flow = plan.cells.compactMap { frames.visibleWorkspaceFrame($0.id) }.filter { $0.height > WorkspaceRowSlots.cell - 1 }
+          let rowFrame = try ctx.unwrap(row.rowFrameInWindow, "the row's frame")
+          ctx.expect(flow.count >= 5, "at least five whole lines in view", "\(flow.count)")
+          ctx.expect(flow.allSatisfy { abs($0.minX - rowFrame.minX - WorkspaceGridPlan.listEdge) < 0.5
+            && abs(rowFrame.maxX - $0.maxX - WorkspaceGridPlan.listEdge) < 0.5 }, "every chip the row's width, 6 pt in", "\(flow) in \(rowFrame)")
+          ctx.expect(abs((flow.map(\.minY).min() ?? 0) - rowFrame.minY - WorkspaceGridPlan.listEdge) < 0.5, "the first line 6 pt down")
+        }
+        row.iconClicked()
+        try await ctx.waitUntil("the row closes (\(look))", timeout: 4) { !row.isVisible }
+      }
+    }
+
+    // The smallest window (380 pt tall): the list ends above the sidebar's bottom row, its lines scrolling inside, and the
+    // last line, current, opens wholly in view (six lines once hung past the window's bottom, the last out of reach).
+    s.test("workspace row list: in the smallest window it ends above the bottom row, and the last line opens in view",
+           requires: [.shellDriver, .fixtures]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let layout = WorkspaceRowLayout.shared
+      let wasList = layout.isList
+      layout.isList = true
+      row.planChanged()
+      ctx.onCleanup { layout.isList = wasList; row.planChanged() }
+      let start = try ctx.unwrap(app.currentWorkspace, "a current workspace")
+      ctx.onCleanup { app.actions.goToWorkspace(start) }
+      for i in 0..<max(0, 9 - WorkspaceRowSlots.regular(app).count) {
+        let made = try await ctx.workspace(d, "Short \(i)", tree: [("s\(i)", [])])
+        ctx.onCleanup { await d.e2eDeleteWorkspace(id: made.ws) }
+      }
+      let size = w.contentLayoutRect.size
+      ctx.onCleanup { w.setContentSize(size) }
+      w.setContentSize(NSSize(width: size.width, height: Metrics.windowMinSize.height))
+      let last = try ctx.unwrap(WorkspaceRowSlots.regular(app).last, "the last workspace")
+      await d.e2eSelectWorkspace(id: last.id.uuidString)
+      try await ctx.waitUntil("on the last workspace", timeout: 3) { app.currentWorkspace === last }
+      await ctx.sleep(0.6)
+      row.iconClicked()
+      try await ctx.waitUntil("the row opens", timeout: 4) { row.isInteractive }
+      await ctx.sleep(0.6)
+      let view = try ctx.unwrap(row.view, "the row's view")
+      let rowRect = view.convert(view.bounds, to: nil)
+      let corner = try ctx.unwrap(E2EViewFrames.frame("sidebar.allWorkspaces", in: w), "All workspaces in the corner")
+      let plan = WorkspaceRowSlots.plan(app, width: row.rowFrame.width)
+      ctx.log("window \(w.contentLayoutRect.size), row \(rowRect), corner \(corner), the plan \(plan.height) pt, \(plan.allRows) lines")
+      ctx.expect(rowRect.height < plan.height - 0.5, "the row shorter than its six lines", "\(rowRect.height) of \(plan.height)")
+      ctx.expect(rowRect.minY >= corner.maxY - 0.5, "the row ends above the bottom row", "\(rowRect) over \(corner)")
+      let chip = try ctx.unwrap(rowTile(d, last.id.uuidString), "the last line")
+      ctx.expect(chip.height >= WorkspaceGridPlan.listCell - 0.5 && chip.minY >= rowRect.minY - 0.5,
+                 "the last line wholly in view", "\(chip) in \(rowRect)")
+      row.iconClicked()
+      try await ctx.waitUntil("the row closes", timeout: 4) { !row.isVisible }
+    }
+
+    // The list with ⌘ held: each line's number at its icon's bottom-left, clear of the name. Captured light and dark.
+    s.test("workspace row list: with ⌘ held each line's number sits at its icon's bottom-left, clear of the name",
+           requires: shell.union([.foreground])) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let layout = WorkspaceRowLayout.shared
+      let wasList = layout.isList
+      layout.isList = true
+      row.planChanged()
+      ctx.onCleanup { layout.isList = wasList; row.planChanged() }
+      let (scheme, appearance) = (app.preferences.colorScheme, NSApp.appearance)
+      ctx.onCleanup { app.preferences.colorScheme = scheme; NSApp.appearance = appearance }
+      ctx.onCleanup { E2EInput.modifierTransitions(.command, down: false, in: w) }
+      let start = try ctx.unwrap(app.currentWorkspace, "a current workspace")
+      ctx.onCleanup { app.actions.goToWorkspace(start) }
+      let named: [(String, String)] = [("Home", "🏠"), ("Gaming rush", "🎮"), ("Reading", "📖"), ("Day starter", "☀️"),
+                                       ("Side projects", "🔥"), ("Garden", "🌿")]
+      for (i, (title, icon)) in named.enumerated() {
+        let made = try await ctx.workspace(d, "Badge \(i)", tree: [("b\(i)", [])])
+        ctx.onCleanup { await d.e2eDeleteWorkspace(id: made.ws) }
+        let ws = try ctx.unwrap(WorkspaceRowSlots.regular(app).first { $0.id.uuidString == made.ws }, "workspace \(title)")
+        app.actions.editWorkspace(ws, title: title, icon: icon)
+      }
+      let home = try ctx.unwrap(WorkspaceRowSlots.regular(app).first { $0.title == "Home" }, "Home")
+      await d.e2eSelectWorkspace(id: home.id.uuidString)
+      try await ctx.waitUntil("on Home", timeout: 3) { app.currentWorkspace === home }
+      await ctx.sleep(0.4)
+      for look in ["light", "dark"] {
+        app.preferences.colorScheme = look == "dark" ? .dark : .light
+        NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+        await ctx.sleep(0.4)
+        E2EInput.modifierTransitions(.command, down: true, in: w)
+        try await ctx.waitUntil("⌘ held (\(look)): the row out and numbered", timeout: 4) {
+          row.isSettledIdle && app.sidebar.showWorkspaceNumbers
+        }
+        await ctx.sleep(0.5)
+        let view = try ctx.unwrap(row.view, "the row's view")
+        @MainActor func tiles(_ v: NSView) -> [WorkspaceRowTile] { v.subviews.flatMap { ($0 as? WorkspaceRowTile).map { [$0] } ?? tiles($0) } }
+        var checked = 0
+        for tile in tiles(view) where tile.number != nil && !tile.inBottomBar {
+          guard let badge = tile.subviews.compactMap({ $0 as? NumberBadge }).first, !badge.isHidden else { continue }
+          let box = tile.iconBox
+          ctx.expect(badge.frame.midX < box.midX && badge.frame.maxX <= box.maxX,
+                     "\(look): \(tile.workspace.displayTitle)'s number at its icon's left", "\(badge.frame) on \(box)")
+          checked += 1
+        }
+        ctx.expect(checked >= 5, "\(look): five numbered lines or more", "\(checked)")
+        _ = ctx.capture(w, "workspace-row-list-numbers-\(look)")
+        E2EInput.modifierTransitions(.command, down: false, in: w)
+        try await ctx.waitUntil("let go (\(look)): the row and its numbers go", timeout: 3) {
+          !row.isVisible && !app.sidebar.showWorkspaceNumbers
+        }
+      }
+    }
+
+    // The adaptive grid. Opened by the icon's own action, not a hover, so it runs with another app
+    // in front.
+    s.test("workspace row grid: many workspaces fill balanced rows 12 pt in from every side (no Junk drawer or Agent hub, no +: they're in the bottom bar), the current one's row scrolls into view",
+           requires: [.shellDriver, .fixtures]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      workspaceRowGrid(ctx, row)
+      let start = try ctx.unwrap(app.currentWorkspace, "a current workspace")
+      // Enough for more than three rows at up to seven across.
+      // Gone again afterwards: other tests list the workspaces (Lazy Search's results).
+      for i in 0..<max(0, 22 - WorkspaceRowSlots.regular(app).count) {
+        let made = try await ctx.workspace(d, "Grid \(i)", tree: [("g\(i)", [])])
+        ctx.onCleanup { await d.e2eDeleteWorkspace(id: made.ws) }
+      }
+      let first = try ctx.unwrap(WorkspaceRowSlots.regular(app).first, "a first workspace")
+      await d.e2eSelectWorkspace(id: first.id.uuidString)
+      try await ctx.waitUntil("on the first workspace", timeout: 3) { app.currentWorkspace === first }
+      ctx.onCleanup { app.actions.goToWorkspace(start) }
+      await ctx.sleep(0.4)
+      let plan = WorkspaceRowSlots.plan(app, width: row.rowFrame.width)
+      ctx.log("grid plan: \(plan.rows) rows of \(plan.allRows), \(plan.columns) across, width \(row.rowFrame.width)")
+      ctx.expect(!plan.isLine && plan.rows == 3 && plan.scrolls, "three rows of workspaces in view, more below")
+      ctx.expectEqual(row.rowFrame.height, plan.height, "the row is as tall as its rows")
+      row.iconClicked()
+      try await ctx.waitUntil("the row opens", timeout: 4) { row.isInteractive }
+      await ctx.sleep(0.5)
+      _ = ctx.capture(w, "workspace-row-grid")
+      var frames = app.sidebar.dropFrames
+      let flow = plan.cells.compactMap { frames.visibleWorkspaceFrame($0.id) }
+      // The "+" and Dew's own workspaces aren't in the row: they're the bottom bar's.
+      let special = WorkspaceRowSlots.special(app)
+      ctx.expect(special.allSatisfy { ws in !plan.cells.contains { $0.id == ws.id } }, "no special workspace in the row")
+      ctx.expect(Set(flow.map { Int($0.minY.rounded()) }).count >= 3, "at least three rows of workspaces in view")
+      ctx.expect(flow.indices.allSatisfy { i in flow.indices.allSatisfy { j in i == j || !flow[i].intersects(flow[j]) } }, "no two tiles share a slot")
+      // The sides and the top match; the bottom is the next row's peek while they scroll.
+      let rowFrame = try ctx.unwrap(row.rowFrameInWindow, "the row's frame")
+      let edges = [(flow.map(\.minX).min() ?? 0) - rowFrame.minX, rowFrame.maxX - (flow.map(\.maxX).max() ?? 0),
+                   (flow.map(\.minY).min() ?? 0) - rowFrame.minY]
+      ctx.log("row \(rowFrame), left / right / top \(edges)")
+      ctx.expect(edges.allSatisfy { abs($0 - WorkspaceGridPlan.edge) < 0.5 }, "the tiles 12 pt in from the sides and the top", "\(edges)")
+      let rowTops = Set(flow.map { Int($0.minY.rounded()) }).sorted()
+      ctx.expect(zip(rowTops, rowTops.dropFirst()).allSatisfy { $1 - $0 == Int(WorkspaceGridPlan.rowPitch) }, "rows 18 pt apart", "\(rowTops)")
+      // Dew's own between All workspaces and "+" in the bottom bar, in their order.
+      // Quick is always there, the first of them, on the left.
+      ctx.expect(special.first?.isQuick == true, "Quick is the bar's first workspace")
+      let all = try ctx.unwrap(E2EViewFrames.frame("sidebar.allWorkspaces", in: w), "All workspaces")
+      let create = try ctx.unwrap(E2EViewFrames.frame("sidebar.create", in: w), "the \"+\"")
+      var previousMaxX = all.maxX
+      for ws in special {
+        let button = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.\(ws.id.uuidString)", in: w), ws.displayTitle)
+        ctx.log("bottom bar: \(ws.displayTitle) \(button)")
+        ctx.expect(previousMaxX <= button.minX && button.maxX <= create.minX, "\(ws.displayTitle) between All workspaces and +, in order")
+        ctx.expect(abs(all.midY - button.midY) < 0.5 && abs(create.midY - button.midY) < 0.5, "one line")
+        ctx.expect(frames.bottomBarWorkspaces[ws.id] != nil, "\(ws.displayTitle) takes dropped pages")
+        // Its tile matches the row's, centred in its cell.
+        let tile = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.tile.\(ws.id.uuidString)", in: w), "its tile")
+        let rowTile = try ctx.unwrap(flow.first, "a tile in the row")
+        ctx.expect(abs(tile.width - rowTile.width) < 0.5 && abs(tile.height - rowTile.height) < 0.5,
+                   "\(ws.displayTitle)'s tile is the row's tiles' size", "\(tile.size) vs \(rowTile.size)")
+        // The 35 pt cell leaves 3.5 pt on each side of the 28 pt tile: whole pixels on a Retina screen, but a 1x one
+        // (a test Mac's) puts the tile on a whole point, 3 on one side and 4 on the other. Within half a pixel, then.
+        let scale = w.backingScaleFactor
+        let offCentre = (x: tile.midX - button.midX, y: tile.midY - button.midY)
+        ctx.log("\(ws.displayTitle)'s tile \(tile) in its cell \(button), \(offCentre) off centre at \(scale)x")
+        ctx.expect(abs(offCentre.x) <= 0.5 / scale + 0.01 && abs(offCentre.y) <= 0.5 / scale + 0.01,
+                   "centred in its cell (within half a pixel)", "\(offCentre) at \(scale)x")
+        previousMaxX = button.maxX
+      }
+      // The last workspace's row is below the rows in view; with it current, the row opens scrolled to it.
+      let last = try ctx.unwrap(WorkspaceRowSlots.regular(app).last, "a last workspace")
+      ctx.expect((frames.visibleWorkspaceFrame(last.id)?.height ?? 0) < WorkspaceRowSlots.cell - 1, "the last workspace's row starts out of view")
+      row.iconClicked()
+      try await ctx.waitUntil("the row closes", timeout: 4) { !row.isVisible }
+      await d.e2eSelectWorkspace(id: last.id.uuidString)
+      try await ctx.waitUntil("on the last workspace", timeout: 3) { app.currentWorkspace === last }
+      await ctx.sleep(0.4)
+      row.iconClicked()
+      try await ctx.waitUntil("the row opens again", timeout: 4) { row.isInteractive }
+      await ctx.sleep(0.5)
+      frames = app.sidebar.dropFrames
+      ctx.expect((frames.visibleWorkspaceFrame(last.id)?.height ?? 0) > WorkspaceRowSlots.cell - 1, "the current workspace's row is in view")
+      ctx.expect((frames.visibleWorkspaceFrame(first.id)?.height ?? 0) < WorkspaceRowSlots.cell - 1, "the first row scrolled out of view")
+      _ = ctx.capture(w, "workspace-row-grid-scrolled")
+      row.iconClicked()
+      try await ctx.waitUntil("the row closes again", timeout: 4) { !row.isVisible }
+      // The setting set to what it already is resets the drop frames; bottom-bar buttons don't move, so they keep theirs.
+      if let quick = WorkspaceRowSlots.special(app).first {
+        app.workspaceRowSettingChanged()
+        await ctx.sleep(0.3)
+        ctx.expect(app.sidebar.dropFrames.bottomBarWorkspaces[quick.id] != nil, "Junk drawer still takes dropped pages after the setting is reapplied")
+        if app.recentWorkspace != nil {
+          ctx.expect(app.sidebar.dropFrames.recentWorkspace != nil, "the recent button still takes dropped pages after the setting is reapplied")
+        }
+      }
+    }
+
+    // The bottom bar's first button (before Junk drawer and Agent hub) offers the last workspace this window showed:
+    // "Back to <workspace>".
+    s.test("workspace row: the bottom bar's recent button offers Back to the last workspace; switches on click; takes page drops; ignores workspace drags; a window opened from none has none; a new window starts with the workspace it came from; another window's workspace brings that window forward",
+           requires: shell) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      let windows = try ctx.unwrap(app.services.windows, "windows")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let quick = app.actions.ensureQuick()
+      let agents = app.actions.ensureAgents()
+      let start = app.currentWorkspace
+
+      let extra = try await ctx.workspace(d, "Recent Extra", tree: [("e1", [])])
+      let home = try await ctx.workspace(d, "Recent Home", tree: [("h1", [])])
+      let work = try await ctx.workspace(d, "Recent Work", tree: [("dragme", []), ("stay", [])])
+      let extraWS = try ctx.unwrap(app.library.workspaces.first { $0.id.uuidString == extra.ws }, "extra workspace")
+      let homeWS = try ctx.unwrap(app.library.workspaces.first { $0.id.uuidString == home.ws }, "home workspace")
+      let workWS = try ctx.unwrap(app.library.workspaces.first { $0.id.uuidString == work.ws }, "work workspace")
+      ctx.onCleanup {
+        if row.isVisible { row.dismiss() }
+        if let start, app.library.workspaces.contains(start) { app.actions.goToWorkspace(start, userInitiated: false) }
+      }
+
+      @MainActor func recentButton(in window: NSWindow) -> SidebarRecentWorkspaceButton? {
+        E2EViewFrames.tagged("sidebar.bottomWorkspace.recent", in: window)?.view.superview as? SidebarRecentWorkspaceButton
+      }
+
+      try await ctx.step("Home → Work puts Back to Home first in the bottom bar, before Junk drawer and Agent hub") {
+        try await ctx.waitUntil("Work is current and Home is recent", timeout: 4) {
+          app.currentWorkspace === workWS && app.recentWorkspace === homeWS
+            && E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w) != nil
+            && app.sidebar.dropFrames.recentWorkspace?.id == homeWS.id
+        }
+        let all = try ctx.unwrap(E2EViewFrames.frame("sidebar.allWorkspaces", in: w), "All workspaces")
+        let recent = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w), "recent button")
+        let recentTile = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.tile.recent", in: w), "recent tile")
+        let quickFrame = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.\(quick.id.uuidString)", in: w), "Junk drawer button")
+        let agentsFrame = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.\(agents.id.uuidString)", in: w), "Agent hub button")
+        let create = try ctx.unwrap(E2EViewFrames.frame("sidebar.create", in: w), "+")
+        ctx.expect(all.maxX <= recent.minX && recent.maxX <= quickFrame.minX
+                     && quickFrame.maxX <= agentsFrame.minX && agentsFrame.maxX <= create.minX,
+                   "bottom bar order: All workspaces, recent, Junk drawer, Agent hub, +",
+                   "recent=\(recent) quick=\(quickFrame) agents=\(agentsFrame)")
+        ctx.expect(abs(recent.midY - quickFrame.midY) < 0.5 && abs(quickFrame.midY - agentsFrame.midY) < 0.5, "bottom bar buttons share one line")
+        ctx.expect(recent.contains(NSPoint(x: recentTile.midX, y: recentTile.midY)), "recent tile sits inside its button")
+        let button = try ctx.unwrap(recentButton(in: w), "recent button view")
+        ctx.expect(button.isEnabled && button.workspace === homeWS, "recent button targets Home")
+        ctx.expectEqual(button.accessibilityIdentifier(), "sidebar.bottomWorkspace.recent", "recent button accessibility identifier")
+        ctx.expect(button.accessibilityLabel()?.hasPrefix("Back to \(homeWS.displayTitle)") == true,
+                   "recent button is labelled Back to Home", button.accessibilityLabel())
+        ctx.expect(E2EViewFrames.frames("workspaceRow.tile.\(homeWS.id.uuidString)", in: w).isEmpty,
+                   "recent button does not take the row tile's anchor")
+        try await E2EWindowHelpers.captureBothAppearances(ctx, w, "bottom-bar-recent-workspace")
+        // Its tiles' menu on a right-click, and its name in a tooltip above while the pointer rests on it.
+        let centre = NSPoint(x: recent.midX, y: recent.midY)
+        ctx.expect(UISuites.contextMenu(at: centre, in: w).map { !$0.items.isEmpty } == true, "a right-click on it has the workspace's menu")
+        @MainActor func tooltip() -> ToolTipWindow? {
+          w.childWindows?.compactMap { $0 as? ToolTipWindow }.first { $0.isVisible && $0.alphaValue > 0.9 }
+        }
+        await E2EInput.hover(to: centre, in: w)
+        try await ctx.waitUntil("resting on it shows Back to Home", timeout: 3) {
+          tooltip()?.rows.first?.title.hasPrefix("Back to \(homeWS.displayTitle)") == true
+        }
+        await E2EInput.hover(to: NSPoint(x: w.frame.width * 0.6, y: w.frame.height * 0.5), in: w)
+      }
+
+      try await ctx.step("clicking the recent button goes to Home and then offers Work") {
+        let recent = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w), "recent button")
+        await E2EInput.click(at: NSPoint(x: recent.midX, y: recent.midY), in: w)
+        try await ctx.waitUntil("clicking Back to Home switches to Home and offers Work", timeout: 4) {
+          app.currentWorkspace === homeWS && app.recentWorkspace === workWS
+            && recentButton(in: w)?.workspace === workWS
+            && app.sidebar.dropFrames.recentWorkspace?.id == workWS.id
+        }
+        ctx.expect(recentButton(in: w)?.accessibilityLabel()?.hasPrefix("Back to \(workWS.displayTitle)") == true,
+                   "recent button now offers Back to Work", recentButton(in: w)?.accessibilityLabel())
+        // Click again to return to Work so Home is recent for the drag and multi-window steps.
+        let backToWork = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w), "Back to Work button")
+        await E2EInput.click(at: NSPoint(x: backToWork.midX, y: backToWork.midY), in: w)
+        try await ctx.waitUntil("clicking Back to Work returns to Work with Home recent again", timeout: 4) {
+          app.currentWorkspace === workWS && app.recentWorkspace === homeWS
+            && recentButton(in: w)?.workspace === homeWS
+            && app.sidebar.dropFrames.recentWorkspace?.id == homeWS.id
+        }
+      }
+
+      try await ctx.step("a page dragged onto the recent button moves to that workspace") {
+        let page = work["dragme"]
+        try await ctx.waitUntil("the drag source is mounted", timeout: 3) {
+          guard let list = app.dragController.tabList, let id = UUID(uuidString: page),
+                let i = list.rowIndex(ofTab: id), let (table, r) = list.place(ofRow: i),
+                let cell = table.view(atColumn: 0, row: r, makeIfNecessary: true), cell.window === w else { return false }
+          cell.layoutSubtreeIfNeeded()
+          cell.displayIfNeeded()
+          return !cell.bounds.isEmpty
+        }
+        w.contentView?.layoutSubtreeIfNeeded()
+        w.displayIfNeeded()
+        await ctx.sleep(0.15)
+        let from = try ctx.unwrap(await ctx.rowFrame(d, page), "dragme row")
+        let dropTarget = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w), "recent button for drop")
+        let startPt = NSPoint(x: from.minX + 60, y: from.midY)
+        let onRecent = NSPoint(x: dropTarget.midX, y: dropTarget.midY)
+        let g = await E2EDragGesture.begin(at: startPt, in: w)
+        await g.move(to: NSPoint(x: startPt.x + 4, y: startPt.y - 14), duration: 0.12)
+        try await ctx.waitUntil("page drag started", timeout: 3) { app.sidebar.tabDrag != nil }
+        await g.move(to: onRecent, duration: 0.35)
+        try await ctx.waitUntil("dragging onto the recent button targets Home", timeout: 3) {
+          app.sidebar.tabDrag?.hoveredTarget == .workspace(homeWS.id)
+        }
+        await g.release()
+        try await ctx.waitUntil("the page moved to Home via the recent button", timeout: 3) {
+          app.sidebar.tabDrag == nil && ctx.order(d, home.ws).contains(page) && !ctx.order(d, work.ws).contains(page)
+        }
+        ctx.expect(ctx.order(d, work.ws).contains(work["stay"]), "the other page stayed in Work")
+        ctx.expect(app.currentWorkspace === workWS, "dropping a page on the recent button kept Work current")
+      }
+
+      try await ctx.step("a workspace drag released over the recent button does not reorder") {
+        let orderBefore = WorkspaceRowSlots.regular(app).map(\.id)
+        row.iconClicked()
+        try await ctx.waitUntil("the row opens", timeout: 4) { row.isInteractive }
+        await ctx.sleep(0.4)
+        let visible = WorkspaceRowSlots.regular(app).filter { ws in
+          rowTile(d, ws.id.uuidString).map { $0.height >= WorkspaceRowSlots.cell - 1 } == true
+        }
+        try ctx.require(visible.count >= 2, "at least two visible tiles in the row", "\(visible.count)")
+        let tileA = try ctx.unwrap(rowTile(d, visible[0].id.uuidString), "first visible tile")
+        let tileB = try ctx.unwrap(rowTile(d, visible[1].id.uuidString), "second visible tile")
+        let recentDrop = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w), "recent button")
+        let from = NSPoint(x: tileA.midX, y: tileA.midY)
+        // B's far half: the grid's right half, the list's (stacked lines) lower half.
+        let overB = WorkspaceRowLayout.shared.isList
+          ? NSPoint(x: tileB.minX + tileB.width * 0.8, y: tileB.minY + tileB.height * 0.2)
+          : NSPoint(x: tileB.minX + tileB.width * 0.8, y: tileB.midY)
+        let overRecent = NSPoint(x: recentDrop.midX, y: recentDrop.midY)
+        let g = await E2EDragGesture.begin(at: from, in: w)
+        await g.move(to: NSPoint(x: from.x + (overB.x >= from.x ? 16 : -16), y: from.y), duration: 0.12)
+        await g.move(to: overB, duration: 0.35)
+        try await ctx.waitUntil("workspace drag projected a reorder over the neighbour tile", timeout: 3) {
+          app.sidebar.workspaceDrag != nil && WorkspaceRowSlots.regular(app).map(\.id) != orderBefore
+        }
+        await g.move(to: overRecent, duration: 0.35)
+        await g.hover(0.15)
+        await g.release()
+        try await ctx.waitUntil("the workspace drag ended", timeout: 3) { app.sidebar.workspaceDrag == nil }
+        ctx.expectEqual(WorkspaceRowSlots.regular(app).map(\.id), orderBefore,
+                        "releasing a workspace drag over the recent button does not reorder")
+        if row.isVisible {
+          row.iconClicked()
+          try await ctx.waitUntil("the row closes", timeout: 4) { !row.isVisible }
+        }
+      }
+
+      // A new window starts with the workspace it was opened from, and a workspace another window
+      // shows is offered too, its click bringing that window forward (vice versa from the new window).
+      try await ctx.step("a window opened from none (as a restored one) shows the recent button disabled until it switches") {
+        let bareFrame = NSRect(x: w.frame.minX + 60, y: w.frame.minY + 30, width: max(900, w.frame.width), height: max(640, w.frame.height))
+        let bare = windows.openWindow(showing: extraWS, frame: bareFrame)
+        let wb = try ctx.unwrap(bare.window, "opener-less window")
+        ctx.onCleanup { if !bare.isClosed { wb.close() } }
+        bare.setLeftPanel(showing: true, floating: false)
+        try await ctx.waitUntil("its bottom bar is laid out", timeout: 4) {
+          E2EViewFrames.frame("sidebar.bottomWorkspace.\(quick.id.uuidString)", in: wb) != nil
+        }
+        ctx.expect(bare.leftWorkspaceIDs.isEmpty && bare.recentWorkspace == nil, "a window opened from none has no recent workspace")
+        let placeholder = try ctx.unwrap(recentButton(in: wb), "the recent button keeps its place")
+        ctx.expect(!placeholder.isEnabled && placeholder.workspace == nil && !placeholder.isAccessibilityEnabled(),
+                   "it is disabled with nowhere to go back to")
+        ctx.expectEqual(placeholder.accessibilityLabel(), "No recent workspaces", "it says there's none")
+        ctx.expect(!placeholder.accessibilityPerformPress() && bare.currentWorkspace === extraWS, "pressing it does nothing")
+        ctx.expect(bare.sidebar.dropFrames.recentWorkspace == nil, "no recent drop frame in it")
+        try await E2EWindowHelpers.captureBothAppearances(ctx, wb, "bottom-bar-recent-workspace-disabled")
+        wb.close()
+        w.makeKeyAndOrderFront(nil)
+        try await ctx.waitUntil("it closed and the first window is active again", timeout: 4) { bare.isClosed && app.isActiveWindow }
+      }
+
+      try await ctx.step("a new window starts with the workspace it came from; one another window shows is offered, its click brings that window forward") {
+        let second = try ctx.unwrap(windows.openNewWindow(presentsSearch: false), "a new window (File › New Window)")
+        let w2 = try ctx.unwrap(second.window, "second window")
+        ctx.onCleanup { if !second.isClosed { w2.close() } }
+        second.setLeftPanel(showing: true, floating: false)
+        try await ctx.waitUntil("the new window offers Back to Work, the workspace it was opened from", timeout: 4) {
+          second.recentWorkspace === workWS && recentButton(in: w2)?.workspace === workWS
+        }
+        ctx.expect(second.leftWorkspaceIDs == [workWS.id], "its list is Work alone, not the first window's older ones (Home)",
+                   "\(second.leftWorkspaceIDs)")
+        ctx.expect(recentButton(in: w2)?.accessibilityLabel()?.hasPrefix("Back to \(workWS.displayTitle)") == true,
+                   "the new window's button is labelled Back to Work", recentButton(in: w2)?.accessibilityLabel())
+        let shownInSecond = second.currentWorkspace
+        let recent2 = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w2), "the new window's recent button")
+        await E2EInput.click(at: NSPoint(x: recent2.midX, y: recent2.midY), in: w2)
+        try await ctx.waitUntil("its click brings the first window (on Work) forward; the new window keeps its workspace", timeout: 4) {
+          app.isActiveWindow && app.currentWorkspace === workWS && second.currentWorkspace === shownInSecond
+        }
+
+        // Vice versa: Home in the new window (it may have opened on it); the first window still offers it, and its click
+        // brings the new window forward.
+        if shownInSecond !== homeWS {
+          // As the person makes it key; a background run's Dew is never the active app, so AppKit makes no window key.
+          try await ctx.env.ensureForeground(w2)
+          try await ctx.waitUntil("the new window is the active one", timeout: 4) { second.isActiveWindow }
+          app.actions.goToWorkspace(homeWS)
+          if let left = shownInSecond, !left.isBuiltIn {
+            try await ctx.waitUntil("the new window, now on Home, offers the workspace it just left", timeout: 4) {
+              second.currentWorkspace === homeWS && second.recentWorkspace === left && recentButton(in: w2)?.workspace === left
+            }
+          }
+        }
+        try await ctx.waitUntil("the new window shows Home and the first window still offers Back to Home", timeout: 4) {
+          second.currentWorkspace === homeWS && app.recentWorkspace === homeWS && recentButton(in: w)?.workspace === homeWS
+        }
+        let recent1 = try ctx.unwrap(E2EViewFrames.frame("sidebar.bottomWorkspace.recent", in: w), "the first window's recent button")
+        try await ctx.env.ensureForeground(w)
+        try await ctx.waitUntil("the first window is the active one", timeout: 4) { app.isActiveWindow }
+        await E2EInput.click(at: NSPoint(x: recent1.midX, y: recent1.midY), in: w)
+        try await ctx.waitUntil("its click brings the new window (on Home) forward; the first window stays on Work", timeout: 4) {
+          second.isActiveWindow && second.currentWorkspace === homeWS && app.currentWorkspace === workWS
+        }
+        w2.close()
+        try await ctx.waitUntil("the second window closed", timeout: 4) { second.isClosed }
+      }
+    }
+
+    // Tooltips of tiles the pointer isn't on (some scrolled out of view) mustn't come up and stay. The row
+    // says which tile the pointer is on (`hoveredTile`), from where the pointer and the tiles really are (with Dew in
+    // front: an app in the background shows no tooltips).
+    s.test("workspace row grid: only the tile under the pointer shows its tooltip; it goes when the tile scrolls away, and none comes back with the row",
+           requires: [.shellDriver, .fixtures, .foreground]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      workspaceRowGrid(ctx, row)
+      let start = try ctx.unwrap(app.currentWorkspace, "a current workspace")
+      // Enough rows that the first scrolls wholly out of view once the last is revealed (five at the row's width), gone
+      // again afterwards.
+      var made = 0
+      while WorkspaceRowSlots.plan(app, width: row.rowFrame.width).allRows < 5, made < 60 {
+        let t = try await ctx.workspace(d, "Tip \(made)", tree: [("t\(made)", [])])
+        ctx.onCleanup { await d.e2eDeleteWorkspace(id: t.ws) }
+        made += 1
+      }
+      let regular = WorkspaceRowSlots.regular(app)
+      let first = try ctx.unwrap(regular.first, "a first workspace")
+      let last = try ctx.unwrap(regular.last, "a last workspace")
+      await d.e2eSelectWorkspace(id: first.id.uuidString)
+      try await ctx.waitUntil("on the first workspace", timeout: 3) { app.currentWorkspace === first }
+      ctx.onCleanup {
+        if row.isVisible { row.dismiss() }
+        app.actions.goToWorkspace(start)
+      }
+      try await ctx.env.ensureForeground(w)
+      let away = try awayFromSidebar(ctx, w)
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(0.4)
+
+      /// Every tooltip on screen now, by its title.
+      @MainActor func tips() -> [String] {
+        NSApp.windows.compactMap { $0 as? ToolTipWindow }.filter { $0.isVisible && $0.alphaValue > 0.5 }.flatMap { $0.rows.map(\.title) }
+      }
+      /// The tooltip the tile under the pointer shows (none: the pointer is on no tile).
+      @MainActor func expected() -> [String] {
+        guard let id = row.hoveredTile else { return [] }
+        return WorkspaceRowSlots.byID(app)[id].map { [$0.displayTitle] } ?? []
+      }
+
+      row.iconClicked()
+      try await ctx.waitUntil("the row opens", timeout: 4) { row.isInteractive }
+      ctx.expect(tips().isEmpty && row.hoveredTile == nil, "no tile is hovered with the pointer away", "\(tips())")
+      // A tile of the first row (not the current one).
+      let second = regular[1]
+      let tile = try ctx.unwrap(rowTile(d, second.id.uuidString), "the second tile")
+      await E2EInput.hover(to: NSPoint(x: tile.midX, y: tile.midY), in: w)
+      try await ctx.waitUntil("the hovered tile's tooltip shows", timeout: 3) { tips() == [second.displayTitle] }
+      ctx.expectEqual(row.hoveredTile, second.id, "the row knows the tile the pointer is on")
+
+      // The rows scroll under the still pointer (two fingers, or a switch to a workspace further down): the tile leaves
+      // the rows in view, and its tooltip goes with it.
+      row.view?.reveal(last)
+      await ctx.sleep(0.3)
+      ctx.expect((app.sidebar.dropFrames.visibleWorkspaceFrame(second.id)?.height ?? 0) < 1, "the tile scrolled out of view")
+      ctx.expect(!tips().contains(second.displayTitle), "its tooltip went with it", "\(tips())")
+      await ctx.sleep(0.9)
+      ctx.expect(row.hoveredTile != second.id, "a tile out of view is not hovered")
+      ctx.expectEqual(tips(), expected(), "only the tile now under the pointer shows a tooltip")
+
+      // Closed and opened again under the still pointer: nothing comes back from before.
+      row.iconClicked()
+      try await ctx.waitUntil("the row closes", timeout: 4) { !row.isVisible }
+      await ctx.sleep(0.2)
+      ctx.expect(tips().isEmpty && row.hoveredTile == nil, "no tooltip with the row closed", "\(tips())")
+      row.iconClicked()
+      try await ctx.waitUntil("the row opens again", timeout: 4) { row.isInteractive }
+      ctx.expect(tips().isEmpty, "no tooltip the moment it opens (each waits its 0.3 s)", "\(tips())")
+      await ctx.sleep(0.9)
+      ctx.expectEqual(tips(), expected(), "open again: only the tile under the pointer shows a tooltip")
+
+      await E2EInput.hover(to: away, in: w)
+      try await ctx.waitUntil("no tooltip with the pointer away", timeout: 3) { tips().isEmpty && row.hoveredTile == nil }
+      row.iconClicked()
+      try await ctx.waitUntil("the row closes again", timeout: 4) { !row.isVisible }
+    }
+
+    // Samples over a tile (pointer moves and the row's 30 Hz poll) reuse the window server's "this window is under the
+    // pointer" answer for 0.1 s, as the page list's rows do, instead of asking on every one. A window over the tile
+    // still ends its hover; gone again, the tile is hovered again. `DEW_ROW_POINTER_QUERY_EACH=1` asks on every
+    // sample. Counts are a provisional diagnostic.
+    s.test("workspace row: moves over a tile ask the window server once per 0.1 s, not per move; a window over the row still ends the hover",
+           requires: [.shellDriver, .fixtures, .foreground]) { ctx in
+      let (d, w) = try await ctx.shell()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      try workspaceRowOn(ctx, app)
+      let row = try ctx.unwrap(app.workspaceRow, "row controller")
+      let start = try ctx.unwrap(app.currentWorkspace, "a current workspace")
+      if WorkspaceRowSlots.regular(app).count < 2 { _ = try await ctx.workspace(d, "Row asks", tree: [("q1", [])]) }
+      await d.e2eSelectWorkspace(id: start.id.uuidString)
+      try await ctx.waitUntil("on the first workspace", timeout: 3) { app.currentWorkspace === start }
+      let other = try ctx.unwrap(WorkspaceRowSlots.regular(app).first { $0 !== start }, "another workspace's tile")
+      ctx.onCleanup {
+        if row.isVisible { row.dismiss() }
+        app.actions.goToWorkspace(start)
+      }
+      try await ctx.env.ensureForeground(w)
+      let away = try awayFromSidebar(ctx, w)
+      await E2EInput.hover(to: away, in: w)
+      await ctx.sleep(0.4)
+      row.iconClicked()
+      try await ctx.waitUntil("the row opens", timeout: 4) { row.isInteractive }
+      let tile = try ctx.unwrap(rowTile(d, other.id.uuidString), "the other workspace's tile")
+      await E2EInput.hover(to: NSPoint(x: tile.minX + tile.width * 0.3, y: tile.midY), in: w)
+      try await ctx.waitUntil("the tile is hovered", timeout: 3) { row.hoveredTile == other.id }
+
+      // 1. Thirty moves across the tile, ~8 ms apart (as a hand moves, at 120 Hz).
+      let samples0 = WorkspaceRowController.tileSamples, asks0 = WorkspaceRowController.windowQueries
+      let began = CACurrentMediaTime()
+      var lost = 0
+      for i in 0..<30 {
+        await E2EInput.hover(to: NSPoint(x: tile.minX + tile.width * (0.3 + 0.013 * Double(i)), y: tile.midY), in: w)
+        await ctx.sleep(0.008)
+        if row.hoveredTile != other.id { lost += 1 }
+      }
+      let seconds = CACurrentMediaTime() - began
+      let samples = WorkspaceRowController.tileSamples - samples0, asks = WorkspaceRowController.windowQueries - asks0
+      ctx.metric("workspace_row.tile_30_moves.samples", Double(samples), unit: "count")
+      ctx.metric("workspace_row.tile_30_moves.window_queries", Double(asks), unit: "count")
+      ctx.log("workspace row tile: \(samples) samples, \(asks) window-server asks in \(String(format: "%.2f", seconds)) s"
+              + (WorkspaceRowController.queriesEachSample ? " (DEW_ROW_POINTER_QUERY_EACH: one per sample)" : ""))
+      ctx.expectEqual(lost, 0, "the tile stays hovered while the pointer moves across it")
+      ctx.expect(samples >= 20, "the moves reached the row", "\(samples) samples")
+      if WorkspaceRowController.queriesEachSample {
+        ctx.expect(asks >= samples, "with the switch on, one ask per sample", "\(asks) asks, \(samples) samples")
+      } else {
+        // One per 0.1 s (and the first sample); twice that is slack for a poll tick and a move landing together.
+        let allowed = 2 * (Int(seconds / 0.1) + 1)
+        ctx.expect(asks <= allowed, "at most one ask per 0.1 s, not one per move", "\(asks) asks, \(samples) samples, allowed \(allowed)")
+      }
+
+      // 1b. The pointer held still: the row's poll asks again once the answer is 0.1 s old (it doesn't keep it for good).
+      let asksStill = WorkspaceRowController.windowQueries
+      await ctx.sleep(0.3)
+      ctx.expect(WorkspaceRowController.windowQueries > asksStill, "a still pointer still gets asked again after 0.1 s",
+                 "\(WorkspaceRowController.windowQueries - asksStill) asks in 0.3 s")
+
+      // 2. A window over the row (over the tile and a little round it): the tile's hover ends by the next ask. This one is
+      // Dew's own, so its occlusion change forgets the answer at once; another app's window waits out the 0.1 s instead.
+      let cover = NSWindow(contentRect: w.convertToScreen(tile.insetBy(dx: -4, dy: -4)), styleMask: .borderless, backing: .buffered, defer: false)
+      cover.isReleasedWhenClosed = false
+      cover.backgroundColor = .gray
+      cover.level = .floating
+      cover.orderFront(nil)
+      ctx.onCleanup { cover.orderOut(nil) }
+      for i in 0..<4 {
+        await E2EInput.hover(to: NSPoint(x: tile.minX + tile.width * (0.5 + 0.02 * Double(i)), y: tile.midY), in: w)
+        await ctx.sleep(0.008)
+      }
+      try await ctx.waitUntil("a window over the row ends the tile's hover", timeout: 0.5) { row.hoveredTile == nil }
+
+      // 3. Gone again: the tile is hovered again.
+      cover.orderOut(nil)
+      await E2EInput.hover(to: NSPoint(x: tile.minX + tile.width * 0.4, y: tile.midY), in: w)
+      try await ctx.waitUntil("the tile hovered again once the window is gone", timeout: 2) { row.hoveredTile == other.id }
+
+      await E2EInput.hover(to: away, in: w)
+      row.iconClicked()
+      try await ctx.waitUntil("the row closes", timeout: 4) { !row.isVisible }
+    }
+  }
+}
+
+/// A tagged view in whichever visible window holds it (popovers are windows of their own), and that window.
+@MainActor func windowShowing(_ id: String) -> (NSWindow, NSRect)? {
+  for window in NSApp.windows where window.isVisible {
+    if let frame = E2EViewFrames.frame(id, in: window) { return (window, frame) }
+  }
+  return nil
+}
+
+/// The grid look, for a test of the grid (the list is the default, `WorkspaceRowLayout`): switched in place, the row's
+/// plan asked again, and the switch put back at the end.
+@MainActor func workspaceRowGrid(_ ctx: E2EContext, _ row: WorkspaceRowController) {
+  let layout = WorkspaceRowLayout.shared
+  let wasList = layout.isList
+  layout.isList = false
+  row.planChanged()
+  ctx.onCleanup { layout.isList = wasList; row.planChanged() }
+}
+
+/// The setting on, the sidebar docked and shown (restored after).
+@MainActor
+func workspaceRowOn(_ ctx: E2EContext, _ app: AppState) throws {
+  let layout = app.layout
+  if layout.isSmallWindow { try ctx.skip("small window: the sidebar is forced floating") }
+  let (floating, shown, wasOn) = (layout.leftPanelFloatingEnabled, layout.showLeftPanel, app.preferences.enableWorkspaceRow)
+  app.setLeftPanel(showing: true, floating: false)
+  app.preferences.enableWorkspaceRow = true
+  app.workspaceRowSettingChanged()
+  ctx.onCleanup {
+    app.preferences.enableWorkspaceRow = wasOn
+    app.workspaceRowSettingChanged()
+    app.setLeftPanel(showing: shown, floating: floating)
+  }
+}
+
+/// A workspace's tile in the open row, the part in view (window coordinates).
+@MainActor
+private func rowTile(_ d: any E2EShellDriving, _ workspaceID: String) -> NSRect? {
+  (d as? E2EShellAdapter)?.e2eVisibleWorkspaceTileFrame(workspaceID: workspaceID)
+}
+
+/// A point over the page, off the sidebar.
+@MainActor
+private func awayFromSidebar(_ ctx: E2EContext, _ w: NSWindow) throws -> NSPoint {
+  let content = try ctx.unwrap(w.contentView, "content view")
+  return NSPoint(x: content.bounds.maxX - 60, y: content.bounds.midY)
+}
+
+/// A two-finger gesture at a window point, as a trackpad's: began (unless `began` is false: the caller posted it),
+/// `dx` per packet `gap` seconds apart, ended, then a short momentum the swipe eats. Quartz phases: began 1, changed 2,
+/// ended 4.
+@MainActor
+func workspaceSwipeGesture(_ ctx: E2EContext, _ w: NSWindow, at point: NSPoint, dx: [CGFloat], dy: CGFloat = 0,
+                           gap: TimeInterval, began: Bool = true) async {
+  if began { E2EInput.scroll(dx: 0, dy: 0, at: point, in: w, phase: NSEvent.Phase(rawValue: 1)) }
+  for d in dx {
+    await ctx.sleep(gap)
+    E2EInput.scroll(dx: d, dy: dy, at: point, in: w, phase: NSEvent.Phase(rawValue: 2))
+  }
+  await ctx.sleep(gap)
+  E2EInput.scroll(dx: 0, dy: 0, at: point, in: w, phase: NSEvent.Phase(rawValue: 4))
+  for (i, m) in [Int64(1), 2, 2, 3].enumerated() {
+    await ctx.sleep(0.016)
+    E2EInput.scroll(dx: (dx.last ?? 0) * (i < 3 ? 0.5 : 0), dy: dy, at: point, in: w, momentum: m)
+  }
+}
+
+extension UISuites {
+  /// The pixel rows of `area` (top-left window points) that hold ink (pixels unlike `background`), each as its middle's
+  /// distance from the window's top in points; nil when the area draws none.
+  @MainActor
+  static func inkRows(_ image: CGImage, area: CGRect, scale: CGFloat, background: E2ECapture.Pixel) -> [CGFloat]? {
+    let px = CGRect(x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale).integral
+    guard let crop = image.cropping(to: px), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    let width = crop.width, height = crop.height
+    var buf = [UInt8](repeating: 0, count: width * height * 4)
+    guard let cg = CGContext(data: &buf, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    cg.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+    var rows: [CGFloat] = []
+    for y in 0..<height {
+      let inked = (0..<width).contains { x in
+        let i = (y * width + x) * 4
+        return max(abs(Int(buf[i]) - background.r), abs(Int(buf[i + 1]) - background.g), abs(Int(buf[i + 2]) - background.b)) > 40
+      }
+      if inked { rows.append((px.minY + CGFloat(y) + 0.5) / scale) }
+    }
+    return rows.isEmpty ? nil : rows
+  }
+
+  /// The middle (points from the window's top) of the ink in `rows`.
+  static func middle(of rows: [CGFloat]) -> CGFloat {
+    guard let first = rows.min(), let last = rows.max() else { return 0 }
+    return (first + last) / 2
+  }
+}

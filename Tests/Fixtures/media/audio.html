@@ -1,0 +1,41 @@
+<!doctype html>
+<html data-fixture="media.audio">
+<head>
+<meta charset="utf-8">
+<title>Audio tone</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Audible tab</h1>
+<div class="row"><button id="play">Play tone (WebAudio)</button><button id="play-el">Play &lt;audio&gt; (Opus)</button><button id="stop">Stop</button></div>
+<audio id="a" src="/media/tone.webm" loop></audio>
+<div id="log"></div>
+<script>
+(function () {
+  let ac = null, osc = null;
+  const a = document.getElementById('a');
+  F.report('playing', false);
+  document.getElementById('play').onclick = async function () {
+    ac = ac || new AudioContext();
+    await ac.resume();
+    osc = ac.createOscillator(); const g = ac.createGain(); g.gain.value = 0.05;
+    osc.frequency.value = 440; osc.connect(g).connect(ac.destination); osc.start();
+    F.report('playing', true); F.report('source', 'webaudio'); F.report('contextState', ac.state);
+  };
+  document.getElementById('play-el').onclick = async function () {
+    a.volume = 0.1;
+    try { await a.play(); F.report('playing', true); F.report('source', 'element'); } catch (e) { F.report('playError', F.errorString(e)); }
+  };
+  document.getElementById('stop').onclick = function () {
+    if (osc) { osc.stop(); osc = null; }
+    a.pause();
+    F.report('playing', false);
+  };
+  if (F.params.get('auto') === '1') document.getElementById('play').click();
+  F.ready();
+})();
+</script>
+</body>
+</html>

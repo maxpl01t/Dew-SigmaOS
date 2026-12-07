@@ -1,0 +1,120 @@
+<!doctype html>
+<html data-fixture="passwords.native-signal">
+<head>
+<meta charset="utf-8">
+<title>Native form signal — Passwords fixture</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<style>
+  form { display: flex; flex-direction: column; gap: 10px; width: 320px; margin-top: 20px; }
+  input { font: 15px system-ui; padding: 8px; border: 1px solid #bbb; border-radius: 6px; }
+  #feed { height: 80px; overflow: hidden; color: #777; font: 12px system-ui; }
+  iframe { width: 360px; height: 220px; border: 0; }
+</style>
+</head>
+<body>
+<h1>Native form signal</h1>
+<p>Chromium patch 0026's cases (<code>docs/engine-cef-patches/pending/0026-COVERAGE.md</code>), one per
+<code>?case=</code>: <code>late</code> (a sign-in drawn on <code>__draw()</code>), <code>add</code> (a username form that
+gets its password box on <code>__addPassword()</code>), <code>flip</code> (a text box made a password box on
+<code>__flip()</code>), <code>shown</code> (a hidden sign-in shown on <code>__show()</code>), <code>away</code> (a sign-in
+taken away on <code>__takeAway()</code>), <code>frame</code> (a sub-frame whose sign-in is drawn on
+<code>__drawInFrame()</code>), <code>dcl</code> (a sign-in the page's own DOMContentLoaded handler draws), <code>todo</code>
+(a to-do list's new-item box; <code>__todo(n)</code> adds n items, each a checkbox, a label, a delete button and a hidden
+edit box, <code>__clearTodo()</code> takes them away, as TodoMVC does; <code>__searchForm()</code> adds a form holding
+only a search box with no autocomplete token, <code>__hiddenForm()</code> one holding only a hidden box and a checkbox;
+0026 v2 posts no wake for any of it), <code>loose</code> (no field at load; 0026 v2's two losses:
+<code>__addLooseBox()</code> adds a box with no form and no autocomplete token, <code>__flipLoose()</code> makes it a
+password box, <code>__drawLooseCard()</code> draws card boxes with no form and no token, named only by name and
+placeholder). A feed changes every 30 ms (unrelated churn) unless <code>?quiet=1</code>.</p>
+<div id="feed"></div>
+<div id="app"></div>
+<script>
+var params = new URLSearchParams(location.search), kase = params.get('case') || 'late';
+var app = document.getElementById('app');
+var USER = '<input id="u" name="username" autocomplete="username" placeholder="Username">';
+var PASS = '<input id="p" name="password" type="password" autocomplete="current-password" placeholder="Password">';
+var LOGIN = '<form id="login" action="javascript:void(0)">' + USER + PASS + '<button id="go" type="submit">Sign in</button></form>';
+if (params.get('quiet') !== '1') {
+  var feed = document.getElementById('feed'), n = 0;
+  setInterval(function () {
+    var line = document.createElement('div'); line.textContent = 'update ' + (++n); feed.prepend(line);
+    if (feed.childNodes.length > 8) feed.lastChild.remove();
+  }, 30);
+}
+if (kase === 'add') app.innerHTML = '<form id="login" action="javascript:void(0)">' + USER + '<button id="go" type="submit">Next</button></form>';
+if (kase === 'flip') app.innerHTML = '<form id="login" action="javascript:void(0)">' + USER +
+  '<input id="p" name="secret" type="text" placeholder="Password"></form>';
+if (kase === 'shown') app.innerHTML = '<div id="box" style="display:none">' + LOGIN + '</div>';
+if (kase === 'away') app.innerHTML = LOGIN;
+if (kase === 'frame') app.innerHTML = '<iframe id="fr" src="/passwords/native-signal.html?case=inner&quiet=1"></iframe>';
+if (kase === 'dcl') {
+  document.addEventListener('DOMContentLoaded', function () { app.innerHTML = LOGIN; F.report('drawn', true); });
+}
+if (kase === 'todo') app.innerHTML = '<input class="new-todo" placeholder="What needs to be done?"><ul class="todo-list"></ul><div id="more"></div>';
+window.__todo = function (n) {
+  var list = document.querySelector('.todo-list');
+  for (var i = 0; i < n; i++) {
+    var li = document.createElement('li');
+    li.innerHTML = '<div class="view"><input class="toggle" type="checkbox"><label>Item ' + i + '</label>' +
+      '<button class="destroy"></button></div><input class="edit" value="Item ' + i + '">';
+    list.appendChild(li);
+  }
+};
+window.__clearTodo = function () { document.querySelector('.todo-list').textContent = ''; };
+window.__searchForm = function () {
+  document.getElementById('more').insertAdjacentHTML('beforeend', '<form role="search"><input type="search" name="q"></form>');
+};
+window.__hiddenForm = function () {
+  document.getElementById('more').insertAdjacentHTML('beforeend',
+    '<form><input type="hidden" name="token" value="x"><input type="checkbox" name="remember"></form>');
+};
+window.__todoForm = function () {
+  document.getElementById('more').insertAdjacentHTML('beforeend',
+    '<form><input class="new-todo" placeholder="What needs to be done?"></form>');
+};
+window.__growingSearchForm = function (n) {
+  var f = document.createElement('form');
+  document.getElementById('more').appendChild(f);
+  for (var i = 0; i < (n || 50); i++) {
+    var s = document.createElement('input');
+    s.type = 'search';
+    s.name = 'q' + i;
+    f.appendChild(s);
+  }
+};
+window.__postInsertHintForm = function () {
+  var f = document.createElement('form');
+  var i = document.createElement('input');
+  f.appendChild(i);
+  document.getElementById('more').appendChild(f);
+  i.name = 'email';
+};
+window.__addLooseBox = function () {
+  var box = document.createElement('input');
+  box.id = 'lp'; box.name = 'secret'; box.placeholder = 'Secret';
+  app.appendChild(box);
+};
+window.__flipLoose = function () { document.getElementById('lp').type = 'password'; };
+window.__drawLooseCard = function () {
+  app.insertAdjacentHTML('beforeend', '<div id="pay"><input id="cn" name="cardnumber" placeholder="Card number">' +
+    '<input id="ce" name="exp-date" placeholder="MM / YY"><input id="cc" name="cvc" placeholder="CVC"></div>');
+};
+window.__draw = function () { app.innerHTML = LOGIN; F.report('drawn', true); };
+window.__addPassword = function () {
+  var form = document.getElementById('login'), box = document.createElement('input');
+  box.id = 'p'; box.name = 'password'; box.type = 'password'; box.autocomplete = 'current-password'; box.placeholder = 'Password';
+  form.insertBefore(box, document.getElementById('go'));
+};
+window.__flip = function () { document.getElementById('p').type = 'password'; };
+window.__show = function () { document.getElementById('box').style.display = 'block'; };
+window.__takeAway = function () { app.textContent = ''; };
+window.__drawInFrame = function () { document.getElementById('fr').contentWindow.__draw(); };
+// After the field detector's own look at DOMContentLoaded: its listener comes first (added at document start), and so
+// does the timer it queues there.
+document.addEventListener('DOMContentLoaded', function () { setTimeout(function () { window.__settled = true; }, 0); });
+F.ready();
+</script>
+</body>
+</html>

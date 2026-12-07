@@ -1,0 +1,105 @@
+#if DEW_HARNESS_BUNDLE
+@testable import Dew
+#endif
+import AppKit
+import DewCore
+
+/// An empty workspace shows its "New Page" row and the day's background from its first frames,
+/// not a row that appears 2 s later. Proof on the screen image: the row is drawn 0.4 s after the workspace shows, neither
+/// the row / sidebar nor the background changes between 0.4 s and 2.8 s, and the background, up under the top bar, is
+/// today's picture.
+extension UISuites {
+  func addEmptyWorkspaceTests(_ s: E2ESuite) {
+    s.test("empty workspace: the New Page row and the gradient show at once", requires: [.shellDriver, .captures]) { ctx in
+      let (d, w) = try await ctx.shell()
+      await ctx.pinnedSectionOn()
+      let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+      if !E2ECapture.isAvailable { try ctx.skip("window capture unavailable") }
+      let content = try ctx.unwrap(w.contentView, "content view")
+      await E2EInput.move(to: NSPoint(x: content.bounds.maxX - 40, y: content.bounds.midY), in: w)   // off the sidebar
+      _ = try await ctx.workspace(d, "Empty", tree: [])
+      try await expectEmptyWorkspaceShowsAtOnce(ctx, app, w, since: Date())
+    }
+  }
+}
+
+/// Diagnostics (explicit only): the fresh profile's Home workspace right after launch.
+final class UIEmptyWorkspaceProbes: E2ESuiteProvider {
+  override func suites() -> [E2ESuite] {
+    [E2ESuite("uiprobe-empty", explicitOnly: true) { s in
+      s.test("fresh profile: the empty Home workspace right after launch", timeout: 60, requires: [.shellDriver, .foreground, .captures]) { ctx in
+        let (_, w) = try await ctx.shell()
+        await ctx.pinnedSectionOn()
+        let app = try ctx.unwrap((NSApp.delegate as? AppDelegate)?.appState, "app state")
+        if !E2ECapture.isAvailable { try ctx.skip("window capture unavailable") }
+        ctx.log("workspace \(app.currentWorkspace?.displayTitle ?? "-") tabs \(app.currentWorkspace?.tabs.count ?? -1); process up \(String(format: "%.2f", Date().timeIntervalSince(E2EProcessStart.date))) s")
+        try await expectEmptyWorkspaceShowsAtOnce(ctx, app, w, since: Date())
+      }
+    }]
+  }
+}
+
+@MainActor
+private func expectEmptyWorkspaceShowsAtOnce(_ ctx: E2EContext, _ app: AppState, _ w: NSWindow, since t0: Date) async throws {
+  // (No hairline: Tidy and Clear have nothing to act on.)
+  try await ctx.waitUntil("only the New Page row in the sidebar", timeout: 2) {
+    app.dragController.tabList?.rows.map(\.debugID) == ["create.main"]
+  }
+  await ctx.sleep(max(0, 0.4 - Date().timeIntervalSince(t0)))
+  ctx.expect(app.palette.showsWallpaper, "the new-page background is showing")
+  let backdrop = try ctx.unwrap(E2EViewFrames.frame("content.newPageBackground", in: w), "new-page background frame")
+  let list = try ctx.unwrap(app.dragController.tabList?.table, "tab list")
+  let row = try ctx.unwrap(app.dragController.tabList?.rows.firstIndex { $0.debugID == "create.main" }, "New Page row")
+  let rowRect = list.convert(list.rect(ofRow: row).intersection(list.visibleRect), to: nil)
+  // The page background: a band across the content area, right of the sidebar.
+  let band = NSRect(x: rowRect.maxX + 60, y: w.frame.height * 0.45, width: max(10, w.frame.width - rowRect.maxX - 120), height: 12)
+  let early = try ctx.unwrap(ctx.capture(w, "empty-0.4s"), "capture at 0.4 s")
+  let tEarly = Date().timeIntervalSince(t0)
+  await ctx.sleep(max(0, 2.8 - Date().timeIntervalSince(t0)))
+  let late = try ctx.unwrap(ctx.capture(w, "empty-2.8s"), "capture at 2.8 s")
+  let height = w.frame.height, scale = CGFloat(early.width) / w.frame.width
+
+  let rowEarly = E2ERegion(early, rowRect, windowHeight: height, scale: scale)
+  let rowLate = E2ERegion(late, rowRect, windowHeight: height, scale: scale)
+  let bandEarly = E2ERegion(early, band, windowHeight: height, scale: scale)
+  let bandLate = E2ERegion(late, band, windowHeight: height, scale: scale)
+  guard let rowEarly, let rowLate, let bandEarly, let bandLate else { throw E2EFailure(description: "could not read the capture regions") }
+  let drawn = rowEarly.fractionDiffering(fromDominant: 24)
+  let rowChanged = rowEarly.fractionDiffering(from: rowLate, by: 24)
+  let bandChanged = bandEarly.fractionDiffering(from: bandLate, by: 24)
+  ctx.log(String(format: "early capture at %.2f s; New Page row %@: %.1f%% ink at 0.4 s, %.1f%% changed by 2.8 s; background band %.1f%% changed; background %@",
+                 tEarly, NSStringFromRect(rowRect), drawn * 100, rowChanged * 100, bandChanged * 100, bandEarly.dominant.description))
+  ctx.metric("ui.empty_row_ink_early", drawn * 100, unit: "%")
+  ctx.expect(drawn > 0.01, "the New Page row is drawn 0.4 s after the workspace shows", String(format: "%.2f%% ink", drawn * 100))
+  ctx.expect(rowChanged < 0.005, "the sidebar row does not change after 0.4 s (no delayed fade-in, no late theme tint)", String(format: "%.2f%% changed", rowChanged * 100))
+  ctx.expect(bandChanged < 0.005, "the page background does not change after 0.4 s", String(format: "%.2f%% changed", bandChanged * 100))
+
+  // Today's background, in the middle of the page and up under the top bar (left of its controls). A picture is dots:
+  // the spot's commonest colour is one of the picture's dots inside the spot.
+  let look = NewPageBackgroundView.look(app.palette)
+  let spots = [("middle", NSRect(x: backdrop.midX - 10, y: backdrop.midY - 3, width: 20, height: 6)),
+               ("under the top bar", NSRect(x: backdrop.minX + 24, y: backdrop.maxY - 12, width: 20, height: 6))]
+  for (name, spot) in spots {
+    let region = try ctx.unwrap(E2ERegion(late, spot, windowHeight: height, scale: scale), "\(name) region")
+    var points: [CGPoint] = [CGPoint(x: spot.midX, y: spot.midY)]
+    if look.art != nil {
+      points = []
+      for i in 0..<5 {
+        for j in 0..<3 {
+          let x: CGFloat = spot.minX + (CGFloat(i) + 0.5) * spot.width / 5
+          let y: CGFloat = spot.minY + (CGFloat(j) + 0.5) * spot.height / 3
+          points.append(CGPoint(x: x, y: y))
+        }
+      }
+    }
+    var expected: [E2ECapture.Pixel] = []
+    for p in points {
+      let c = look.color(at: CGPoint(x: p.x - backdrop.minX, y: backdrop.maxY - p.y), in: backdrop.size)
+      expected.append(E2ECapture.Pixel(r: Int((c.r * 255).rounded()), g: Int((c.g * 255).rounded()), b: Int((c.b * 255).rounded())))
+    }
+    let tolerance = look.art == nil ? 12 : 16
+    ctx.expect(expected.contains { region.dominant.close(to: $0, tolerance: tolerance) }, "the background shows \(name)",
+               "\(region.dominant) vs \(expected) (\(NSStringFromRect(spot)) in \(NSStringFromRect(backdrop)))")
+  }
+}
+

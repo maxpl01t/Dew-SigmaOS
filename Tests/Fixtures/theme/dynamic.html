@@ -1,0 +1,22 @@
+<!doctype html>
+<html data-fixture="theme.dynamic">
+<head>
+<meta charset="utf-8">
+<meta name="theme-color" content="#ff0000">
+<title>Theme dynamic</title>
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<style>html,body{margin:0;font:15px system-ui} #band{height:160px;background:#ff0000;transition:none}</style>
+</head>
+<body><div id="band"></div><p style="padding:16px">theme-color changes red → green after 800 ms.</p>
+<script>
+F.report('meta', '#ff0000');
+setTimeout(function () {
+  document.querySelector('meta[name=theme-color]').setAttribute('content', '#00ff00');
+  document.getElementById('band').style.background = '#00ff00';
+  F.report('meta', '#00ff00'); F.report('changed', true);
+}, Number(F.params.get('delay') || 800));
+F.ready();
+</script>
+</body>
+</html>

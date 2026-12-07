@@ -1,0 +1,71 @@
+<!doctype html>
+<html data-fixture="media.webrtc">
+<head>
+<meta charset="utf-8">
+<title>WebRTC loopback</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<script src="/media/rtc-loopback.js"></script>
+</head>
+<body>
+<h1>WebRTC loopback</h1>
+<p><code>?source=canvas</code> (default; no devices needed) or <code>?source=camera</code> (getUserMedia). <code>?auto=0</code> waits for Start.</p>
+<canvas id="c" width="320" height="180" style="display:none"></canvas>
+<video id="local" width="240" height="135" muted playsinline autoplay style="background:#000"></video>
+<video id="remote" width="240" height="135" muted playsinline autoplay style="background:#000"></video>
+<div class="row"><button id="start">Start</button></div>
+<pre id="stats"></pre>
+<div id="log"></div>
+<script>
+(function () {
+  let started = false;
+  async function start() {
+    if (started) return; started = true;
+    F.report('status', 'starting');
+    let stream;
+    try {
+      if (F.params.get('source') === 'camera') {
+        stream = await navigator.mediaDevices.getUserMedia({video: {width: 320, height: 180}, audio: true});
+      } else {
+        const c = document.getElementById('c');
+        F.animatedCanvas(c, 'rtc');
+        stream = c.captureStream(30);
+        try {
+          const ac = new AudioContext(); const osc = ac.createOscillator(); const dst = ac.createMediaStreamDestination();
+          osc.connect(dst); osc.start(); dst.stream.getAudioTracks().forEach(function (t) { stream.addTrack(t); });
+        } catch (e) { F.report('audioSourceError', F.errorString(e)); }
+      }
+    } catch (e) { F.report('sourceError', e.name); F.pass('webrtc', false, e.name); return; }
+    document.getElementById('local').srcObject = stream;
+    const remoteVideo = document.getElementById('remote');
+    F.countVideoFrames(remoteVideo, 'remoteFrames');
+    let lb;
+    try { lb = await RTCLoopback.start(stream, {remoteVideo: remoteVideo, report: F.report}); }
+    catch (e) { F.report('negotiationError', F.errorString(e)); F.pass('webrtc', false, 'negotiation'); return; }
+    F.report('status', 'negotiated');
+    const iv = setInterval(async function () {
+      const s = await lb.stats();
+      F.report('stats', s);
+      document.getElementById('stats').textContent = JSON.stringify(s, null, 1);
+    }, 500);
+    try {
+      await F.waitFor(function () {
+        const s = window.__result.stats;
+        return s && s.bytesReceived > 20000 && s.framesDecoded >= 15 && (window.__result.remoteFrames || 0) >= 15;
+      }, 15000, 250);
+      F.report('status', 'flowing');
+      F.pass('webrtc', true);
+    } catch (e) {
+      F.report('status', 'stalled');
+      F.pass('webrtc', false, 'no media flow');
+    }
+    setTimeout(function () { clearInterval(iv); }, 30000);
+  }
+  document.getElementById('start').onclick = start;
+  if (F.params.get('auto') !== '0') start();
+  F.ready();
+})();
+</script>
+</body>
+</html>

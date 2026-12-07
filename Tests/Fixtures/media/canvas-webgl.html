@@ -1,0 +1,73 @@
+<!doctype html>
+<html data-fixture="media.canvas-webgl">
+<head>
+<meta charset="utf-8">
+<title>Canvas + WebGL</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>Canvas 2D, WebGL, WebGL2, WebGPU</h1>
+<canvas id="c2d" width="64" height="64"></canvas>
+<canvas id="cgl" width="64" height="64"></canvas>
+<canvas id="cgl2" width="64" height="64"></canvas>
+<pre id="out"></pre>
+<div id="log"></div>
+<script>
+(async function () {
+  const out = {};
+  const near = (a, b) => a.every(function (v, i) { return Math.abs(v - b[i]) <= 2; });
+  // 2D: solid fill + readback, text, blur filter (Meet-style background effects rely on it).
+  try {
+    const c = document.getElementById('c2d');
+    const ctx = c.getContext('2d', {willReadFrequently: true});
+    ctx.fillStyle = 'rgb(255,0,0)'; ctx.fillRect(0, 0, 32, 32);
+    ctx.fillStyle = 'rgb(0,0,255)'; ctx.fillRect(32, 32, 32, 32);
+    const px = Array.from(ctx.getImageData(5, 5, 1, 1).data);
+    const px2 = Array.from(ctx.getImageData(40, 40, 1, 1).data);
+    ctx.filter = 'blur(4px)'; ctx.drawImage(c, 0, 0); ctx.filter = 'none';
+    const blurred = Array.from(ctx.getImageData(32, 32, 1, 1).data);
+    out.canvas2d = {px: px, px2: px2, blurred: blurred, ok: near(px, [255, 0, 0, 255]) && near(px2, [0, 0, 255, 255])};
+    out.canvas2dFilter = typeof ctx.filter === 'string';
+    const oc = new OffscreenCanvas(8, 8); const octx = oc.getContext('2d'); octx.fillStyle = '#0f0'; octx.fillRect(0, 0, 8, 8);
+    out.offscreen = Array.from(octx.getImageData(1, 1, 1, 1).data);
+  } catch (e) { out.canvas2d = {ok: false, error: F.errorString(e)}; }
+  // WebGL1: clear + readPixels, then a real shader draw.
+  function glTest(id, kind) {
+    const c = document.getElementById(id);
+    const gl = c.getContext(kind, {preserveDrawingBuffer: true, antialias: false});
+    if (!gl) return {ok: false, error: 'no context'};
+    gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const buf = new Uint8Array(4); gl.readPixels(2, 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const clearPx = Array.from(buf);
+    const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}'); gl.compileShader(vs);
+    const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, 'precision mediump float;void main(){gl_FragColor=vec4(1.,0.,1.,1.);}'); gl.compileShader(fs);
+    const pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr); gl.useProgram(pr);
+    const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const drawPx = Array.from(buf);
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    return {ok: near(clearPx, [0, 255, 0, 255]) && near(drawPx, [255, 0, 255, 255]), clearPx: clearPx, drawPx: drawPx,
+      renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+      vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR), error: gl.getError()};
+  }
+  try { out.webgl = glTest('cgl', 'webgl'); } catch (e) { out.webgl = {ok: false, error: F.errorString(e)}; }
+  try { out.webgl2 = glTest('cgl2', 'webgl2'); } catch (e) { out.webgl2 = {ok: false, error: F.errorString(e)}; }
+  try {
+    if (navigator.gpu) {
+      const a = await Promise.race([navigator.gpu.requestAdapter(), F.sleep(3000).then(function () { return 'timeout'; })]);
+      out.webgpu = a === 'timeout' ? {ok: false, error: 'timeout'} : {ok: !!a, info: a && a.info ? {vendor: a.info.vendor, architecture: a.info.architecture} : null};
+    } else out.webgpu = {ok: false, error: 'navigator.gpu missing'};
+  } catch (e) { out.webgpu = {ok: false, error: F.errorString(e)}; }
+  for (const k of Object.keys(out)) F.report(k, out[k]);
+  document.getElementById('out').textContent = JSON.stringify(out, null, 1);
+  F.pass('canvas-webgl', out.canvas2d.ok && out.webgl.ok && out.webgl2.ok);
+  F.ready();
+})();
+</script>
+</body>
+</html>

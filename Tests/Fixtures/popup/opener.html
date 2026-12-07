@@ -1,0 +1,103 @@
+<!doctype html>
+<html data-fixture="popup.opener">
+<head>
+<meta charset="utf-8">
+<title>OAuth opener</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body>
+<h1>OAuth-style popup flows</h1>
+<p>Each button opens the (cross-origin) provider, which posts a token to <code>window.opener</code> and calls <code>window.close()</code>.</p>
+<div class="row"><button id="open-sized">Sized popup (500×600)</button> window.open(url, name, "popup,width=500,height=600")</div>
+<div class="row"><button id="open-async">Async popup after fetch</button> await fetch(); window.open(url, name, features)</div>
+<div class="row"><button id="open-unsized">Unsized (new tab)</button> window.open(url) without features</div>
+<div class="row"><button id="open-empty">Empty URL, then navigate</button> w = window.open('', …); w.location = url</div>
+<div class="row"><button id="open-manual">Sized popup, manual consent</button> provider waits for a click on "Authorize"</div>
+<div class="row"><button id="reset">Reset</button></div>
+<pre id="state"></pre>
+<div id="log"></div>
+<script>
+(function () {
+  const provider = (F.config.altOrigin || location.origin) + '/popup/provider.html';
+  let popup = null;
+  let pollTimer = null;
+  let flowStarted = 0;
+  const state = 'st-' + Math.random().toString(36).slice(2, 8);
+
+  function providerURL(flow, extra) {
+    return provider + '?flow=' + flow + '&state=' + state + '&return=' + encodeURIComponent(location.origin) + (extra || '');
+  }
+
+  function track(w, flow) {
+    popup = w;
+    flowStarted = F.now();
+    F.report('flow', flow);
+    F.report('opened', !!w);
+    F.report('openReturnedNull', w === null);
+    if (!w) { F.pass('oauth', false, 'window.open returned null'); return; }
+    clearInterval(pollTimer);
+    pollTimer = setInterval(function () {
+      if (popup && popup.closed) {
+        clearInterval(pollTimer);
+        F.report('popupClosed', true);
+        F.report('closedAfterMs', F.now() - flowStarted);
+        finish();
+      }
+    }, 50);
+  }
+
+  function finish() {
+    const r = window.__result;
+    const ok = !!r.token && r.tokenOrigin === F.config.altOrigin && r.stateMatches === true && r.popupClosed === true;
+    if (r.token && r.popupClosed) F.pass('oauth', ok);
+  }
+
+  window.addEventListener('message', function (e) {
+    if (!e.data || e.data.type !== 'oauth-token') return;
+    F.report('token', e.data.token, {post: true});
+    F.report('tokenOrigin', e.origin);
+    F.report('stateMatches', e.data.state === state);
+    F.report('sourceIsPopup', e.source === popup);
+    F.report('tokenAfterMs', F.now() - flowStarted);
+    finish();
+  });
+
+  document.getElementById('open-sized').onclick = function () {
+    track(window.open(providerURL('sized', '&auto=1'), 'oauth', 'popup,width=500,height=600'), 'sized');
+  };
+  document.getElementById('open-async').onclick = async function () {
+    F.log('fetching');
+    const cfg = await (await fetch('/api/delay?ms=300')).json();
+    F.log('fetched', cfg);
+    track(window.open(providerURL('async', '&auto=1'), 'oauth', 'popup,width=480,height=640'), 'async');
+  };
+  document.getElementById('open-unsized').onclick = function () {
+    track(window.open(providerURL('unsized', '&auto=1')), 'unsized');
+  };
+  document.getElementById('open-empty').onclick = function () {
+    const w = window.open('', 'oauth', 'popup,width=500,height=600');
+    track(w, 'empty');
+    if (w) setTimeout(function () { w.location = providerURL('empty', '&auto=1'); }, 150);
+  };
+  document.getElementById('open-manual').onclick = function () {
+    track(window.open(providerURL('manual'), 'oauth', 'popup,width=500,height=600'), 'manual');
+  };
+  document.getElementById('reset').onclick = function () {
+    for (const k of Object.keys(window.__result)) delete window.__result[k];
+    document.title = 'OAuth opener';
+  };
+  setInterval(function () { document.getElementById('state').textContent = JSON.stringify(window.__result, null, 1); }, 250);
+
+  // ?autoOpen=sized|unsized → open without any user gesture (popup-blocker behaviour check).
+  const auto = F.params.get('autoOpen');
+  if (auto) setTimeout(function () {
+    const features = auto === 'unsized' ? undefined : 'popup,width=500,height=600';
+    track(window.open(providerURL(auto + '-nogesture', '&auto=1'), 'oauth', features), auto + '-nogesture');
+  }, 200);
+  F.ready();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,66 @@
+<!doctype html>
+<html data-fixture="focus.editable">
+<head>
+<meta charset="utf-8">
+<title>Editable elements</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+<style>.box{display:block;width:360px;height:36px;margin:6px 0} #ce{border:1px solid #999;padding:6px} iframe{width:380px;height:70px;border:1px solid #bbb;display:block}</style>
+</head>
+<body>
+<h1>Editable focus tracking</h1>
+<input id="text" class="box" placeholder="input[type=text]">
+<input id="password" class="box" type="password" placeholder="password">
+<textarea id="textarea" class="box" placeholder="textarea"></textarea>
+<div id="ce" class="box" contenteditable="true">contenteditable div</div>
+<select id="select" class="box"><option>one</option><option>two</option></select>
+<button id="button" class="box">Button (not editable)</button>
+<input id="checkbox" type="checkbox"> checkbox (not editable)
+<div id="plain" class="box" style="background:#f0f0f0">Plain text (not editable)</div>
+<div id="shadow-host" class="box"></div>
+<iframe id="frame-same" srcdoc="<input id='inner' style='width:300px;height:30px' placeholder='same-origin iframe input'>"></iframe>
+<iframe id="frame-cross"></iframe>
+<div id="log"></div>
+<script>
+(function () {
+  const host = document.getElementById('shadow-host');
+  const root = host.attachShadow({mode: 'open'});
+  root.innerHTML = '<input id="shadow-input" style="width:340px;height:30px" placeholder="shadow DOM input">';
+  document.getElementById('frame-cross').src = (F.config.altOrigin || location.origin) + '/focus/frame-input.html';
+  function describe() {
+    let a = document.activeElement;
+    if (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    if (a && a.tagName === 'IFRAME') return 'iframe:' + a.id;
+    return a ? (a.id || a.tagName.toLowerCase()) : null;
+  }
+  function editable(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT') return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image'].includes(el.type);
+    return false;
+  }
+  function update() {
+    let a = document.activeElement;
+    if (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    F.report('active', describe());
+    F.report('pageThinksEditable', a && a.tagName === 'IFRAME' ? 'iframe' : editable(a));
+  }
+  document.addEventListener('focusin', update, true);
+  document.addEventListener('focusout', function () { setTimeout(update, 0); }, true);
+  window.addEventListener('blur', function () { setTimeout(update, 0); });
+  document.addEventListener('keydown', function (e) { F.report('lastKey', e.key); });
+  // Rects for synthetic clicks (CSS px, viewport-relative).
+  F.targets = function () {
+    const ids = ['text', 'password', 'textarea', 'ce', 'select', 'button', 'checkbox', 'plain', 'shadow-host', 'frame-same', 'frame-cross'];
+    const out = {};
+    ids.forEach(function (id) { out[id] = F.rect('#' + id); });
+    return out;
+  };
+  update();
+  F.ready();
+})();
+</script>
+</body>
+</html>

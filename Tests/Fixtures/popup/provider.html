@@ -1,0 +1,45 @@
+<!doctype html>
+<html data-fixture="popup.provider">
+<head>
+<meta charset="utf-8">
+<title>Sign in — E2E Provider</title>
+<link rel="stylesheet" href="/lib/fixture.css">
+<script src="/__config.js"></script>
+<script src="/lib/fixture.js"></script>
+</head>
+<body style="background:#eef3ff">
+<h1>E2E Identity Provider</h1>
+<p id="who"></p>
+<button id="authorize">Authorize</button>
+<button id="deny">Deny</button>
+<div id="log"></div>
+<script>
+(function () {
+  const p = F.params;
+  const returnOrigin = p.get('return') || '*';
+  const hasOpener = !!window.opener;
+  F.report('hasOpener', hasOpener, {post: true});
+  F.report('flow', p.get('flow'));
+  F.report('innerSize', {w: innerWidth, h: innerHeight}, {post: true});
+  F.report('isPopupWindow', window.opener ? (window.menubar ? !window.menubar.visible : null) : null);
+  document.getElementById('who').textContent = 'opener: ' + (hasOpener ? 'present' : 'MISSING') + ' — flow ' + p.get('flow');
+
+  async function authorize() {
+    const r = await (await fetch('/api/token?delay=100&state=' + encodeURIComponent(p.get('state') || ''))).json();
+    if (!window.opener) { F.pass('provider', false, 'no opener'); return; }
+    window.opener.postMessage({type: 'oauth-token', token: r.token, state: p.get('state')}, returnOrigin);
+    F.report('posted', true, {post: true});
+    F.pass('provider', true);
+    if (!p.has('noclose')) setTimeout(function () { window.close(); }, 100);
+  }
+  document.getElementById('authorize').onclick = authorize;
+  document.getElementById('deny').onclick = function () {
+    if (window.opener) window.opener.postMessage({type: 'oauth-denied'}, returnOrigin);
+    window.close();
+  };
+  if (p.get('auto') === '1') setTimeout(authorize, 200);
+  F.ready();
+})();
+</script>
+</body>
+</html>
